@@ -28,18 +28,18 @@ import {
   IModel,
   QueryBinder,
 } from "@itwin/core-common";
-import { isSameClass } from "./ElementAspectCleanup";
-import { TransformerLoggerCategory } from "./TransformerLoggerCategory";
+import { isSameClass } from "./ElementAspectCleanup.js";
+import { TransformerLoggerCategory } from "./TransformerLoggerCategory.js";
 import type {
   IModelTransformOptions,
   TargetScopeProvenanceJsonProps,
-} from "./IModelTransformer";
-import type { SyncTypeResolver } from "./SyncTypeResolver";
-import type { IModelTransformContext } from "./IModelTransformContext";
+} from "./IModelTransformer.js";
+import type { SyncTypeResolver } from "./SyncTypeResolver.js";
+import type { IModelTransformContext } from "./IModelTransformContext.js";
 import {
   IModelTransformerError,
   IModelTransformerErrorScope,
-} from "./IModelTransformerError";
+} from "./IModelTransformerError.js";
 
 const loggerCategory: string = TransformerLoggerCategory.IModelTransformer;
 

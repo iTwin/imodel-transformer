@@ -25,12 +25,12 @@ import {
 import {
   IModelTransformer,
   IModelTransformOptions,
-} from "../../IModelTransformer";
+} from "../../IModelTransformer.js";
 import {
   CountingIModelImporter,
   createStartedEditTxn,
   IModelTransformerTestUtils,
-} from "../IModelTransformerUtils";
+} from "../IModelTransformerUtils.js";
 
 const schemaName = "AspectReconciliation";
 const uniqueA = `${schemaName}:UniqueA`;

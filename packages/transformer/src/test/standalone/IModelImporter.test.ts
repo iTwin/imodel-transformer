@@ -21,14 +21,14 @@ import {
   IModel,
 } from "@itwin/core-common";
 import { Id64String } from "@itwin/core-bentley";
-import { IModelImporter } from "../../IModelImporter";
-import { IModelTransformerError } from "../../IModelTransformerError";
-import { isTransformerProvenanceAspect } from "../../ProvenanceManager";
+import { IModelImporter } from "../../IModelImporter.js";
+import { IModelTransformerError } from "../../IModelTransformerError.js";
+import { isTransformerProvenanceAspect } from "../../ProvenanceManager.js";
 import {
   createStartedEditTxn,
   expectTransformerError,
   IModelTransformerTestUtils,
-} from "../IModelTransformerUtils";
+} from "../IModelTransformerUtils.js";
 
 describe("IModelImporter", () => {
   it("importElementMultiAspects preserves result order when deleting surplus aspects", async () => {

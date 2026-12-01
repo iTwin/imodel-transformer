@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it } from "vitest";
-import { ElementAspectExportCoordinator } from "../../ElementAspectExportCoordinator";
+import { ElementAspectExportCoordinator } from "../../ElementAspectExportCoordinator.js";
 
 describe("ElementAspectExportCoordinator", () => {
   it("rethrows the export error when completing the failed group also throws", async () => {
