@@ -83,7 +83,8 @@ export interface ExternalSourceAspectDeletionRecord extends DeletionRecordBase {
  * @beta
  */
 export interface DeletionBatch {
-  /** Deleted elements. */
+  /** Deleted elements. Includes an element whose ID a new element of another class reused in the same changeset, which
+   * the changeset records as an update of that ID. */
   elements: ElementDeletionRecord[];
   /** Deleted models. */
   models: ModelDeletionRecord[];
@@ -256,25 +257,65 @@ export class ChangesetScanner {
     }));
     const readChanges = function* (): Generator<ChangeInstance> {
       for (const [index, csFiles] of csFileGroups.entries()) {
-        for (const change of ChangesetScanner.readFiles(iModel, csFiles)) {
-          if (classKinds !== undefined && change.$meta.op === "Deleted")
-            addDeletionRecord(
-              batches[index],
-              {
-                ecInstanceId: change.ECInstanceId,
-                ecClassId: change.ECClassId,
-                federationGuid: change.FederationGuid,
-                sourceECInstanceId: change.SourceECInstanceId,
-                targetECInstanceId: change.TargetECInstanceId,
-                elementId: change.Element?.Id,
-                scopeId: change.Scope?.Id,
-                kind: change.Kind,
-                identifier: change.Identifier,
-              },
-              classKinds,
-              iModel
-            );
-          yield change;
+        for (const csFile of csFiles) {
+          // Old class IDs of elements whose ID a new element of another class reused in this changeset.
+          const reusedElementOldClassIds = new Map<Id64String, Id64String>();
+          let previousUpdate: ChangeInstance | undefined;
+          for (const change of ChangesetScanner.readFile(iModel, csFile)) {
+            if (classKinds !== undefined && change.$meta.op === "Deleted")
+              addDeletionRecord(
+                batches[index],
+                {
+                  ecInstanceId: change.ECInstanceId,
+                  ecClassId: change.ECClassId,
+                  federationGuid: change.FederationGuid,
+                  sourceECInstanceId: change.SourceECInstanceId,
+                  targetECInstanceId: change.TargetECInstanceId,
+                  elementId: change.Element?.Id,
+                  scopeId: change.Scope?.Id,
+                  kind: change.Kind,
+                  identifier: change.Identifier,
+                },
+                classKinds,
+                iModel
+              );
+            else if (
+              classKinds !== undefined &&
+              change.$meta.op === "Updated"
+            ) {
+              // A changeset records deleting an element and inserting another with the same ID as an update. An element's
+              // class can't otherwise change, so an update whose old and new snapshots differ in class is such a reuse.
+              // The unifier yields both snapshots of an update one after the other.
+              const previous = previousUpdate;
+              if (
+                previous !== undefined &&
+                previous.ECInstanceId === change.ECInstanceId &&
+                previous.$meta.stage !== change.$meta.stage &&
+                previous.ECClassId !== change.ECClassId
+              ) {
+                const oldClassId =
+                  change.$meta.stage === "Old"
+                    ? change.ECClassId
+                    : previous.ECClassId;
+                if (classKinds.kindOf(oldClassId) === "element")
+                  reusedElementOldClassIds.set(change.ECInstanceId, oldClassId);
+              }
+              previousUpdate = change;
+            }
+            yield change;
+          }
+          if (reusedElementOldClassIds.size === 0) continue;
+          const oldFederationGuids = ChangesetScanner.readOldFederationGuids(
+            iModel,
+            csFile,
+            new Set(reusedElementOldClassIds.keys())
+          );
+          for (const [ecInstanceId, ecClassId] of reusedElementOldClassIds)
+            batches[index].elements.push({
+              ecInstanceId,
+              ecClassId,
+              federationGuid: oldFederationGuids.get(ecInstanceId),
+            });
         }
       }
     };
@@ -285,30 +326,59 @@ export class ChangesetScanner {
     return batches;
   }
 
-  private static *readFiles(
+  private static *readFile(
     iModel: IModelDb,
-    csFiles: ChangesetFileProps[]
+    csFile: ChangesetFileProps
   ): Generator<ChangeInstance> {
-    for (const csFile of csFiles) {
-      // `using` disposes the unifier and then the reader independently whenever this iteration exits.
-      using csReader = ChangesetReader.openFile({
-        fileName: csFile.pathname,
-        db: iModel,
-        propFilter: PropertyFilter.InstanceKeyAndIdentifiers,
-      });
-      // Merges natively; past the default memory budget, merged instances spill to temporary files.
-      using changeUnifier = ChangeUnifier.fromReader(csReader);
-      for (const change of changeUnifier.instances()) {
-        if (change.ECClassId === undefined)
-          ITwinError.throwError({
-            iTwinErrorId: {
-              scope: IModelTransformerErrorScope,
-              key: IModelTransformerError.ChangedInstanceMetadataMissing,
-            },
-            message: `ECClassId was not found for id: ${change.ECInstanceId}! Table is : ${change.$meta.tables}`,
-          });
-        yield change;
-      }
+    // `using` disposes the unifier and then the reader independently whenever this iteration exits.
+    using csReader = ChangesetReader.openFile({
+      fileName: csFile.pathname,
+      db: iModel,
+      propFilter: PropertyFilter.InstanceKeyAndIdentifiers,
+    });
+    // Merges natively; past the default memory budget, merged instances spill to temporary files.
+    using changeUnifier = ChangeUnifier.fromReader(csReader);
+    for (const change of changeUnifier.instances()) {
+      if (change.ECClassId === undefined)
+        ITwinError.throwError({
+          iTwinErrorId: {
+            scope: IModelTransformerErrorScope,
+            key: IModelTransformerError.ChangedInstanceMetadataMissing,
+          },
+          message: `ECClassId was not found for id: ${change.ECInstanceId}! Table is : ${change.$meta.tables}`,
+        });
+      yield change;
     }
+  }
+
+  /**
+   * Reads the federation GUIDs that elements had before an update in a changeset. Only called when the changeset reuses
+   * element IDs, because `PropertyFilter.InstanceKeyAndIdentifiers` doesn't return the federation GUIDs of updates.
+   * @returns the old federation GUID of each requested element that had one.
+   */
+  private static readOldFederationGuids(
+    iModel: IModelDb,
+    csFile: ChangesetFileProps,
+    elementIds: ReadonlySet<Id64String>
+  ): Map<Id64String, string> {
+    using csReader = ChangesetReader.openFile({
+      fileName: csFile.pathname,
+      db: iModel,
+      propFilter: PropertyFilter.BisCoreElement,
+    });
+    csReader.setTableNameFilters(new Set(["bis_Element"]));
+    csReader.setOpCodeFilters(new Set(["Updated"]));
+    using changeUnifier = ChangeUnifier.fromReader(csReader, {
+      propNames: ["FederationGuid"],
+    });
+    const result = new Map<Id64String, string>();
+    for (const change of changeUnifier.instances())
+      if (
+        change.$meta.stage === "Old" &&
+        change.FederationGuid &&
+        elementIds.has(change.ECInstanceId)
+      )
+        result.set(change.ECInstanceId, change.FederationGuid);
+    return result;
   }
 }
