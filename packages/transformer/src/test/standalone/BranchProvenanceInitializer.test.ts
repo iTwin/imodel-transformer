@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 import * as fs from "node:fs";
 import {
+  EditTxn,
   ElementGroupsMembers,
   ExternalSource,
   ExternalSourceAspect,
@@ -28,7 +29,7 @@ import { TargetScopeProvenanceJsonProps } from "../../IModelTransformer.js";
 import { IModelTransformerError } from "../../IModelTransformerError.js";
 import { SyncTypeResolver } from "../../SyncTypeResolver.js";
 import { Guid, Id64String, OpenMode, TupleKeyedMap } from "@itwin/core-bentley";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import { Point3d, YawPitchRollAngles } from "@itwin/core-geometry";
 
 describe("BranchProvenanceInitializer", () => {
@@ -103,6 +104,16 @@ describe("BranchProvenanceInitializer", () => {
       masterDb: StandaloneDb.openFile(masterPath, masterMode),
       branchDb: StandaloneDb.openFile(branchPath, OpenMode.ReadWrite),
     };
+  }
+
+  function countRows(db: IModelDb, from: string): number {
+    return db.withPreparedSqliteStatement(
+      `SELECT COUNT(*) FROM ${from}`,
+      (stmt) => {
+        stmt.step();
+        return stmt.getValueInteger(0);
+      }
+    );
   }
 
   function getScopeAspects(db: IModelDb, elementId: Id64String) {
@@ -339,18 +350,61 @@ describe("BranchProvenanceInitializer", () => {
 
   it("abandons its EditTxn when initialization fails", async () => {
     const { masterDb, branchDb } = copyMasterAndBranch("failedInit");
+    const insertAspect = vi
+      .spyOn(EditTxn.prototype, "insertAspect")
+      .mockImplementationOnce(() => {
+        throw new Error("insert failed");
+      });
     try {
-      // a nonexistent scope element makes inserting the scope aspect fail after the EditTxn starts
+      const elementCountBefore = countRows(branchDb, "bis_Element");
+      const aspectCountBefore = countRows(branchDb, "bis_ElementMultiAspect");
+
+      await expect(
+        initializeBranchProvenance({ master: masterDb, branch: branchDb })
+      ).rejects.toThrow("insert failed");
+
+      expect(branchDb.txns.hasUnsavedChanges).to.be.false;
+      // the RepositoryLink and ExternalSource inserted before the failure were abandoned
+      expect(countRows(branchDb, "bis_Element")).to.equal(elementCountBefore);
+      expect(countRows(branchDb, "bis_ElementMultiAspect")).to.equal(
+        aspectCountBefore
+      );
+      withEditTxn(branchDb, "after failed init", () => {});
+    } finally {
+      insertAspect.mockRestore();
+      masterDb.close();
+      branchDb.close();
+    }
+  });
+
+  it("rejects a nonexistent targetScopeElementId before changing either iModel", async () => {
+    const { masterDb, branchDb } = copyMasterAndBranch(
+      "missingScopeElement",
+      OpenMode.ReadWrite
+    );
+    try {
+      const fedGuidlessQuery = "bis_Element WHERE FederationGuid IS NULL";
+      const masterFedGuidlessBefore = countRows(masterDb, fedGuidlessQuery);
+      const branchFedGuidlessBefore = countRows(branchDb, fedGuidlessQuery);
+      expect(branchFedGuidlessBefore).to.be.greaterThan(0);
+
       await expect(
         initializeBranchProvenance({
           master: masterDb,
           branch: branchDb,
           targetScopeElementId: "0xfffffff",
+          createFedGuidsForMaster: "keep-reopened-db",
         })
       ).rejects.toThrow();
 
+      expect(countRows(masterDb, fedGuidlessQuery)).to.equal(
+        masterFedGuidlessBefore
+      );
+      expect(countRows(branchDb, fedGuidlessQuery)).to.equal(
+        branchFedGuidlessBefore
+      );
       expect(branchDb.txns.hasUnsavedChanges).to.be.false;
-      withEditTxn(branchDb, "after failed init", () => {});
+      withEditTxn(branchDb, "after rejected init", () => {});
     } finally {
       masterDb.close();
       branchDb.close();

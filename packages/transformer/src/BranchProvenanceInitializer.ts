@@ -67,7 +67,7 @@ export interface ProvenanceInitArgs {
    * If omitted, a new [RepositoryLink]($backend) whose code value is the master's iModel id and an
    * [ExternalSource]($backend) in it that represent the master are inserted, and the ExternalSource is used.
    * Unlike [[IModelTransformer]], this does not default to the root subject.
-   * @note The element must not already own a provenance scope aspect.
+   * @note The element must exist in the branch and must not already own a provenance scope aspect.
    */
   targetScopeElementId?: Id64String;
 }
@@ -96,6 +96,7 @@ export interface ProvenanceInitResult {
  * - it inserts [ExternalSourceAspect]($backend) provenance only for elements and relationships that can't be correlated by
  *   FederationGuid. Use [[ProvenanceInitArgs.createFedGuidsForMaster]] to avoid inserting those aspects.
  * @note This function creates and ends its own [EditTxn]($backend) on the branch, and abandons the branch changes if it throws.
+ *       With [[ProvenanceInitArgs.createFedGuidsForMaster]], the FederationGuids it adds are saved first and remain if a later step throws.
  * @alpha
  */
 export async function initializeBranchProvenance(
@@ -115,8 +116,11 @@ export async function initializeBranchProvenance(
       message: "database has no changeset index",
     });
 
-  if (args.targetScopeElementId !== undefined)
+  if (args.targetScopeElementId !== undefined) {
+    // fail before createFedGuidsForMaster commits FederationGuid changes that can't be abandoned
+    args.branch.elements.getElementProps(args.targetScopeElementId);
     await throwIfScopeProvenanceExists(args.branch, args.targetScopeElementId);
+  }
 
   let masterRepoLinkId: Id64String | undefined;
   let masterExternalSourceId: Id64String | undefined;
