@@ -21,6 +21,7 @@ import {
   ElementAspectProps,
   ElementProps,
   EntityProps,
+  ExternalSourceAspectProps,
   IModel,
   IModelError,
   ModelProps,
@@ -39,6 +40,7 @@ import {
   ElementUniqueAspect,
   Entity,
   EntityReferences,
+  ExternalSourceAspect,
   IModelDb,
   Relationship,
   RelationshipProps,
@@ -49,6 +51,7 @@ import type { RelationshipPropsForDelete } from "./IModelTransformer.js";
 import { strict as assert } from "node:assert";
 import {
   ElementAspectCleanup,
+  externalSourceAspectKey,
   isSameClass,
   tryGetAspect,
 } from "./ElementAspectCleanup.js";
@@ -798,7 +801,8 @@ export class IModelImporter {
    * @param aspectPropsArray The ElementMultiAspects to import
    * @param filterFunc Optional filter func that is used to exclude target ElementMultiAspects that were added during iModel transformation from the update detection logic.
    * @note For insert vs. update reasons, it is important to process all ElementMultiAspects owned by an Element at once since we don't have aspect-specific provenance.
-   * @note Aspects are grouped by `classFullName`. Each group is matched in order only against existing target aspects of exactly that class: matches are updated when their properties differ, extra props are inserted, and extra target aspects of that class are deleted. Target aspects of other classes, including derived classes, are not changed.
+   * @note Aspects are grouped by `classFullName` and matched only against existing target aspects of exactly that class. A props with the same property values as a target aspect reuses it unchanged. The remaining props and target aspects are paired, ExternalSourceAspects by kind, scope, and identifier and then the rest in order, and each pair is updated. Leftover target aspects of those classes are deleted, and leftover props are inserted. Target aspects of other classes, including derived classes, are not changed.
+   * Unchanged aspects are matched by value rather than by position, and all deletes happen before any update or insert, so removing or inserting an aspect doesn't move another aspect's value into a target aspect, which a unique index on the aspect class would reject.
    * @returns the array of ids of the resulting ElementMultiAspects, in the same order of the aspectPropsArray parameter
    */
   public async importElementMultiAspects(
@@ -814,11 +818,12 @@ export class IModelImporter {
       return result as Id64String[];
     }
 
+    interface ProposedAspect {
+      props: ElementAspectProps;
+      index: number;
+    }
     const elementId: Id64String = aspectPropsArray[0].element.id;
-    const proposedAspectsByClass = new Map<
-      string,
-      Array<{ props: ElementAspectProps; index: number }>
-    >();
+    const proposedAspectsByClass = new Map<string, ProposedAspect[]>();
     aspectPropsArray.forEach((props, index): void => {
       const proposedAspects =
         proposedAspectsByClass.get(props.classFullName) ?? [];
@@ -826,7 +831,9 @@ export class IModelImporter {
       proposedAspectsByClass.set(props.classFullName, proposedAspects);
     });
 
-    // Handle ElementMultiAspects in groups by class
+    const deletes: ElementAspect[] = [];
+    const updates: ElementAspectProps[] = [];
+    const inserts: ProposedAspect[] = [];
     for (const [
       aspectClassFullName,
       proposedAspects,
@@ -834,46 +841,72 @@ export class IModelImporter {
       const currentAspects = this.getTargetAspects(
         elementId,
         aspectClassFullName
-      )
-        .map((props, index) => ({ props, index }) as const)
-        .filter(({ props }) => filterFunc(props));
-      for (const { props } of currentAspects)
-        this._elementAspectCleanup.retain(props.id);
+      ).filter(filterFunc);
+      for (const aspect of currentAspects)
+        this._elementAspectCleanup.retain(aspect.id);
 
-      if (proposedAspects.length >= currentAspects.length) {
-        for (let index = 0; index < proposedAspects.length; index++) {
-          const { props, index: resultIndex } = proposedAspects[index];
-          let id: Id64String;
-          if (index < currentAspects.length) {
-            id = currentAspects[index].props.id;
-            props.id = id;
-            if (hasEntityChanged(currentAspects[index].props, props)) {
-              await this.onUpdateElementAspect(props);
-            }
-            id = props.id;
-          } else {
-            id = await this.onInsertElementAspect(props);
-          }
-          result[resultIndex] = id;
-        }
-      } else {
-        for (let index = 0; index < currentAspects.length; index++) {
-          const { props } = currentAspects[index];
-          if (index < proposedAspects.length) {
-            const { props: proposedProps, index: resultIndex } =
-              proposedAspects[index];
-            const id = props.id;
-            proposedProps.id = id;
-            if (hasEntityChanged(props, proposedProps)) {
-              await this.onUpdateElementAspect(proposedProps);
-            }
-            result[resultIndex] = id;
-          } else {
-            await this.onDeleteElementAspect(props);
-          }
-        }
-      }
+      const matched = new Array<boolean>(currentAspects.length).fill(false);
+      const pair = (proposed: ProposedAspect, currentIndex: number): void => {
+        const current = currentAspects[currentIndex];
+        matched[currentIndex] = true;
+        proposed.props.id = current.id;
+        result[proposed.index] = current.id;
+        if (hasEntityChanged(current, proposed.props))
+          updates.push(proposed.props);
+      };
+      /** Pairs each of `candidates` with the first unpaired target aspect that `isMatch` accepts, and returns the candidates left unpaired. */
+      const pairFirst = (
+        candidates: ProposedAspect[],
+        isMatch: (current: ElementAspect, proposed: ProposedAspect) => boolean
+      ): ProposedAspect[] =>
+        candidates.filter((proposed) => {
+          const currentIndex = currentAspects.findIndex(
+            (current, index) => !matched[index] && isMatch(current, proposed)
+          );
+          if (currentIndex === -1) return true;
+          pair(proposed, currentIndex);
+          return false;
+        });
+
+      // Unchanged aspects usually keep their order, so try the aspect at the
+      // same position before searching the others.
+      let unpaired = proposedAspects.filter((proposed, index) => {
+        if (
+          index >= currentAspects.length ||
+          hasEntityChanged(currentAspects[index], proposed.props)
+        )
+          return true;
+        pair(proposed, index);
+        return false;
+      });
+      unpaired = pairFirst(
+        unpaired,
+        (current, proposed) => !hasEntityChanged(current, proposed.props)
+      );
+      if (
+        isSameClass(
+          { classFullName: aspectClassFullName },
+          ExternalSourceAspect.classFullName
+        )
+      )
+        unpaired = pairFirst(
+          unpaired,
+          (current, proposed) =>
+            externalSourceAspectKey(current as ExternalSourceAspect) ===
+            externalSourceAspectKey(proposed.props as ExternalSourceAspectProps)
+        );
+      inserts.push(...pairFirst(unpaired, () => true));
+      currentAspects.forEach((aspect, index) => {
+        if (!matched[index]) deletes.push(aspect);
+      });
     }
+
+    // Deleting first frees any unique index values that the deleted aspects
+    // hold before an update or insert writes them.
+    for (const aspect of deletes) await this.onDeleteElementAspect(aspect);
+    for (const props of updates) await this.onUpdateElementAspect(props);
+    for (const { props, index } of inserts)
+      result[index] = await this.onInsertElementAspect(props);
 
     assert(result.every((r) => r !== undefined));
     return result;

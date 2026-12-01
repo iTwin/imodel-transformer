@@ -69,7 +69,7 @@ sequenceDiagram
 Reconciliation uses the same accepted owner set for recording target aspects and exporting source aspects. If an element changes, the exporter exports all accepted current aspects for that owner, including aspects without their own change record. The importer matches each source aspect to an existing target aspect of the same class on the same owner:
 
 - A unique aspect matches the owner's target aspect of the same class.
-- Multi-aspects of one class are matched in order. Extra source aspects are inserted, and extra target aspects are deleted.
+- Multi-aspects of one class first match target aspects with the same property values, regardless of order, and those are kept unchanged. The remaining source and target aspects are paired, ExternalSourceAspects by kind, scope, and identifier and the rest in order. Extra source aspects are inserted, and extra target aspects are deleted. The importer deletes before it updates or inserts, so a source aspect that is removed or added doesn't shift values between target aspects, which a unique index on the aspect class would reject.
 - A matched aspect is updated only when its properties differ, and it keeps its target ID.
 
 After the owner batch is exported, cleanup deletes the recorded target aspects that the importer did not reuse. That removes aspects deleted from the source, aspects of classes that became empty, and aspects rejected by `shouldExportElementAspect`. A rerun with no source changes therefore inserts, updates, and deletes no aspects, unless a target aspect has a value for a property only the target schema has (see [Schema changes](#schema-changes)). `onInsertElementAspect`, `onUpdateElementAspect`, and `onDeleteElementAspect` run only for those actual writes.

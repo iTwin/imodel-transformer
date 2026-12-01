@@ -28,7 +28,10 @@ import {
   IModel,
   QueryBinder,
 } from "@itwin/core-common";
-import { isSameClass } from "./ElementAspectCleanup.js";
+import {
+  externalSourceAspectKey,
+  isSameClass,
+} from "./ElementAspectCleanup.js";
 import { TransformerLoggerCategory } from "./TransformerLoggerCategory.js";
 import type {
   IModelTransformOptions,
@@ -1135,11 +1138,4 @@ export function sourceProvenanceMatchFilter(
       incomingKeys.has(externalSourceAspectKey(aspect))
     );
   };
-}
-
-/** The natural key of an ExternalSourceAspect on its owner. Kinds and IDs never contain `|`, and the identifier comes last, so distinct keys can't collide. */
-function externalSourceAspectKey(
-  aspect: Pick<ExternalSourceAspectProps, "kind" | "scope" | "identifier">
-): string {
-  return `${aspect.kind}|${aspect.scope?.id}|${aspect.identifier}`;
 }

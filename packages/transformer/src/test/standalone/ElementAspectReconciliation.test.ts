@@ -38,11 +38,14 @@ const multiA = `${schemaName}:MultiA`;
 const multiB = `${schemaName}:MultiB`;
 const derivedMultiA = `${schemaName}:DerivedMultiA`;
 const derivedUniqueA = `${schemaName}:DerivedUniqueA`;
+const keyed = `${schemaName}:Keyed`;
 
 // Derived classes are declared first so their ECClassIds sort before their base classes.
+// Keyed.Value has a unique index, so no two Keyed aspects may hold the same value.
 const schemaXml = `<?xml version="1.0" encoding="UTF-8"?>
 <ECSchema schemaName="${schemaName}" alias="ar" version="01.00.00" xmlns="http://www.bentley.com/schemas/Bentley.ECXML.3.1">
   <ECSchemaReference name="BisCore" version="01.00.04" alias="bis"/>
+  <ECSchemaReference name="ECDbMap" version="02.00.00" alias="ecdbmap"/>
   <ECEntityClass typeName="DerivedMultiA">
     <BaseClass>MultiA</BaseClass>
   </ECEntityClass>
@@ -60,6 +63,24 @@ const schemaXml = `<?xml version="1.0" encoding="UTF-8"?>
   <ECEntityClass typeName="MultiB">
     <BaseClass>bis:ElementMultiAspect</BaseClass>
     <ECProperty propertyName="Value" typeName="string"/>
+  </ECEntityClass>
+  <ECEntityClass typeName="Keyed">
+    <BaseClass>bis:ElementMultiAspect</BaseClass>
+    <ECCustomAttributes>
+      <DbIndexList xmlns="ECDbMap.02.00.00">
+        <Indexes>
+          <DbIndex>
+            <Name>uix_ar_Keyed_Value</Name>
+            <IsUnique>True</IsUnique>
+            <Properties>
+              <string>Value</string>
+            </Properties>
+          </DbIndex>
+        </Indexes>
+      </DbIndexList>
+    </ECCustomAttributes>
+    <ECProperty propertyName="Value" typeName="string"/>
+    <ECProperty propertyName="Note" typeName="string"/>
   </ECEntityClass>
 </ECSchema>`;
 
@@ -308,10 +329,10 @@ describe("ElementAspect reconciliation", () => {
     // Only owners written during the batch are read from the target afterward.
     expect(reads.stop().owners).not.to.include(first.targetOwners[2]);
     expectTargetMatchesSource(second.targetOwners);
-    // Updates: o0-unique, o0-a2, and o1's two remaining MultiA aspects, which
-    // shift into the first two existing slots. Deletes: o0-b1, o1-unique, and
-    // o1's surplus MultiA slot.
-    expectAspectWrites(second.importer, 1, 4, 3);
+    // Updates: o0-unique and o0-a2, which pairs with its old target aspect.
+    // o1's remaining MultiA aspects are unchanged and keep their IDs. Deletes:
+    // o0-b1, o1-unique, and o1-a1.
+    expectAspectWrites(second.importer, 1, 2, 3);
 
     const after = second.targetOwners.map((id) => readAspects(targetDb, id));
     const afterId = (owner: number, value: string) =>
@@ -319,11 +340,9 @@ describe("ElementAspect reconciliation", () => {
     expect(afterId(0, "o0-unique-changed")).to.equal(targetId(0, "o0-unique"));
     expect(afterId(0, "o0-a1")).to.equal(targetId(0, "o0-a1"));
     expect(afterId(0, "o0-a2-changed")).to.equal(targetId(0, "o0-a2"));
-    // Multi-aspects match by position within a class: the remaining source
-    // aspects take over the first two target slots and the last slot goes.
-    expect(afterId(1, "o1-a2")).to.equal(targetId(1, "o1-a1"));
-    expect(afterId(1, "o1-a3")).to.equal(targetId(1, "o1-a2"));
-    expect(after[1].map(({ id }) => id)).not.to.include(targetId(1, "o1-a3"));
+    expect(afterId(1, "o1-a2")).to.equal(targetId(1, "o1-a2"));
+    expect(afterId(1, "o1-a3")).to.equal(targetId(1, "o1-a3"));
+    expect(after[1].map(({ id }) => id)).not.to.include(targetId(1, "o1-a1"));
     expect(after[2]).to.deep.equal(before[2]);
   });
 
@@ -347,6 +366,105 @@ describe("ElementAspect reconciliation", () => {
       aspects[owner].find((aspect) => aspect.value === value)?.id;
     expect(idOf(after, 0, "o0-b1")).to.equal(idOf(before, 0, "o0-b1"));
     expect(idOf(after, 1, "o1-a1")).to.equal(idOf(before, 1, "o1-a1"));
+  });
+
+  describe("multi-aspects with a unique index", () => {
+    let keyedIds: Record<string, Id64String>;
+    let targetOwner: Id64String | undefined;
+
+    beforeEach(() => {
+      targetOwner = undefined;
+      keyedIds = withEditTxn(sourceDb, "insert keyed aspects", (txn) =>
+        Object.fromEntries(
+          ["k1", "k2", "k3"].map((value) => [value, insertKeyed(txn, value)])
+        )
+      );
+    });
+
+    const insertKeyed = (txn: EditTxn, value: string) =>
+      txn.insertAspect({
+        classFullName: keyed,
+        element: new ElementOwnsMultiAspects(owners[0]),
+        value,
+        note: "first",
+      } as ElementAspectProps);
+    const readKeyed = (db: IModelDb, ownerId: Id64String) =>
+      db.elements
+        .getAspects(ownerId, keyed)
+        .map(({ id, asAny }) => ({
+          id,
+          value: asAny.value as string,
+          note: asAny.note as string,
+        }))
+        .sort((a, b) => a.value.localeCompare(b.value));
+
+    /** Transforms, checks that the target owner's Keyed aspects match the source, and returns them from before and after the run. */
+    async function transformKeyed() {
+      const before = targetOwner ? readKeyed(targetDb, targetOwner) : [];
+      const { importer, targetOwners } = await transform();
+      targetOwner = targetOwners[0];
+      const after = readKeyed(targetDb, targetOwner);
+      const withoutId = (aspects: typeof after) =>
+        aspects.map(({ value, note }) => ({ value, note }));
+      expect(withoutId(after)).to.deep.equal(
+        withoutId(readKeyed(sourceDb, owners[0]))
+      );
+      const idOf = (aspects: typeof after, value: string) =>
+        aspects.find((aspect) => aspect.value === value)?.id;
+      return { importer, before, after, idOf };
+    }
+
+    it("removes the first aspect without moving the others", async () => {
+      await transformKeyed();
+      withEditTxn(sourceDb, "delete first keyed aspect", (txn) =>
+        txn.deleteAspect(keyedIds.k1)
+      );
+      const { importer, before, after, idOf } = await transformKeyed();
+      expectAspectWrites(importer, 0, 0, 1);
+      expect(idOf(after, "k2")).to.equal(idOf(before, "k2"));
+      expect(idOf(after, "k3")).to.equal(idOf(before, "k3"));
+    });
+
+    it("updates a replaced aspect in place while others keep their values", async () => {
+      await transformKeyed();
+      withEditTxn(sourceDb, "replace first keyed aspect", (txn) => {
+        txn.deleteAspect(keyedIds.k1);
+        insertKeyed(txn, "k4");
+      });
+      const { importer, before, after, idOf } = await transformKeyed();
+      expectAspectWrites(importer, 0, 1, 0);
+      expect(idOf(after, "k4")).to.equal(idOf(before, "k1"));
+      expect(idOf(after, "k2")).to.equal(idOf(before, "k2"));
+      expect(idOf(after, "k3")).to.equal(idOf(before, "k3"));
+    });
+
+    it("removes an aspect and changes another that keeps its unique value", async () => {
+      await transformKeyed();
+      withEditTxn(sourceDb, "remove and change keyed aspects", (txn) => {
+        txn.deleteAspect(keyedIds.k1);
+        txn.updateAspect({
+          ...sourceDb.elements.getAspect(keyedIds.k2).toJSON(),
+          note: "second",
+        } as ElementAspectProps);
+      });
+      const { importer, before, after, idOf } = await transformKeyed();
+      // The changed k2 is paired with the old k1 aspect. Deleting the old k2
+      // aspect first frees its value for that update.
+      expectAspectWrites(importer, 0, 1, 1);
+      expect(idOf(after, "k3")).to.equal(idOf(before, "k3"));
+    });
+
+    it("writes nothing when unchanged aspects change order", async () => {
+      await transformKeyed();
+      // Recreate k1 so it follows k2 and k3 in ECInstanceId order.
+      withEditTxn(sourceDb, "reorder keyed aspects", (txn) => {
+        txn.deleteAspect(keyedIds.k1);
+        insertKeyed(txn, "k1");
+      });
+      const { importer, before, after } = await transformKeyed();
+      expectAspectWrites(importer, 0, 0, 0);
+      expect(after).to.deep.equal(before);
+    });
   });
 
   it("deletes nothing and discards loaded aspects when an owner batch fails", async () => {
@@ -563,6 +681,53 @@ describe("ElementAspect reconciliation", () => {
     const second = await transform(undefined, options);
     expectAspectWrites(second.importer, 0, 0, 0);
     expect(readEsas(second.targetOwners[0])).to.deep.equal(before);
+  });
+
+  it("pairs changed source ExternalSourceAspects by kind, scope, and identifier", async () => {
+    const [doc1, doc2] = withEditTxn(sourceDb, "insert documents", (txn) =>
+      ["doc-1", "doc-2"].map((identifier) =>
+        txn.insertAspect({
+          classFullName: ExternalSourceAspect.classFullName,
+          element: new ElementOwnsExternalSourceAspects(owners[0]),
+          scope: { id: IModel.rootSubjectId },
+          identifier,
+          kind: "Document",
+          version: "1",
+        } as ExternalSourceAspectProps)
+      )
+    );
+    const documentIds = (targetOwner: Id64String) =>
+      Object.fromEntries(
+        (
+          targetDb.elements.getAspects(
+            targetOwner,
+            ExternalSourceAspect.classFullName
+          ) as ExternalSourceAspect[]
+        )
+          .filter((aspect) => aspect.kind === "Document")
+          .map((aspect) => [
+            aspect.identifier,
+            { id: aspect.id, version: aspect.version },
+          ])
+      );
+    const options = { includeSourceProvenance: true };
+
+    const first = await transform(undefined, options);
+    const before = documentIds(first.targetOwners[0]);
+    withEditTxn(sourceDb, "drop doc-1 and change doc-2", (txn) => {
+      txn.deleteAspect(doc1);
+      txn.updateAspect({
+        ...sourceDb.elements.getAspect(doc2).toJSON(),
+        version: "2",
+      } as ExternalSourceAspectProps);
+    });
+
+    const second = await transform(undefined, options);
+    expectAspectWrites(second.importer, 0, 1, 1);
+    // In order, doc-2 would have been paired with doc-1's target aspect.
+    expect(documentIds(second.targetOwners[0])).to.deep.equal({
+      "doc-2": { id: before["doc-2"].id, version: "2" },
+    });
   });
 
   it("keeps element provenance of other target scopes on a shared element", async () => {

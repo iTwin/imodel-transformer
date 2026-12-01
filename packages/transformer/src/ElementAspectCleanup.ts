@@ -11,7 +11,11 @@ import {
   IModelDb,
 } from "@itwin/core-backend";
 import { Id64String, IModelStatus } from "@itwin/core-bentley";
-import { IModelError, QueryBinder } from "@itwin/core-common";
+import {
+  ExternalSourceAspectProps,
+  IModelError,
+  QueryBinder,
+} from "@itwin/core-common";
 
 /** Deletes replaceable ElementAspects of target owners that an owner batch did not reuse, while preserving excluded classes and aspects the caller protects, such as transformer provenance.
  *
@@ -195,6 +199,15 @@ export function isSameClass(
     aspect.classFullName.toLowerCase() ===
     classFullName.replace(".", ":").toLowerCase()
   );
+}
+
+/** The natural key of an ExternalSourceAspect on its owner. Kinds and IDs never contain `|`, and the identifier comes last, so distinct keys can't collide.
+ * @internal
+ */
+export function externalSourceAspectKey(
+  aspect: Pick<ExternalSourceAspectProps, "kind" | "scope" | "identifier">
+): string {
+  return `${aspect.kind}|${aspect.scope?.id}|${aspect.identifier}`;
 }
 
 /** Returns the aspect, or undefined if it no longer exists.
