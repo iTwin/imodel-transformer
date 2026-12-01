@@ -14,6 +14,9 @@ The option ran a full transformation that mapped every element to itself without
 
 - Inserts the scope `ExternalSourceAspect` on the target scope element. It records the master's current changeset as the synchronization version and the branch's current changeset as the reverse synchronization version. When both iModels are briefcases, it also records the branch's next changeset as pending, so the first reverse synchronization skips the initialization changes. Push the initialization as a single changeset before any other branch edit.
 - Accepts an optional `targetScopeElementId`. When you pass one, it doesn't insert the `RepositoryLink` and `ExternalSource`, and it scopes provenance to the element you pass. It throws `ITwinError` with key `ProvenanceScopeConflict` if that element already has scope provenance for the root subject. In that case, `masterExternalSourceId` and `masterRepositoryLinkId` in the result are `undefined`.
+- Uses a different default Target Scope Element than the removed option. Without `targetScopeElementId`, the removed option and `IModelTransformer` scope provenance to the branch's root subject, but `initializeBranchProvenance` inserts a `RepositoryLink` and `ExternalSource` for the master and scopes provenance to the `ExternalSource`. To keep root-subject scoping, pass `targetScopeElementId: IModel.rootSubjectId`. Otherwise, pass the returned `targetScopeElementId` to every later synchronization.
+- Uses the master's iModel id as the inserted `RepositoryLink`'s code value instead of `"example-code-value"`. Code that looked up the `RepositoryLink` by `"example-code-value"` should look it up by the master's iModel id, or store the returned `masterRepositoryLinkId`.
+- Abandons its branch changes and ends its `EditTxn` if it throws after starting it.
 - Throws `ITwinError` with key `ChangesetIndexUnavailable`, before changing either iModel, when both iModels are briefcases and either changeset index is unknown.
 
 Element provenance follows `initializeBranchProvenance`, not `forceExternalSourceAspectProvenance`. It inserts `ExternalSourceAspect`s only for elements and relationships whose provenance can't come from federation guids. The removed option inserted them for every element when `forceExternalSourceAspectProvenance` was set. Later synchronizations with `forceExternalSourceAspectProvenance` still insert aspects for the elements they process.
@@ -41,7 +44,8 @@ await branchDb.pushChanges({ description: "initialize branch" });
 await initializeBranchProvenance({
   master: masterDb,
   branch: branchDb,
-  // omit to create a RepositoryLink and ExternalSource for the master
+  // Omit to insert a RepositoryLink and ExternalSource for the master and scope provenance to the ExternalSource.
+  // The removed option used the root subject when targetScopeElementId was omitted; pass IModel.rootSubjectId to keep that.
   targetScopeElementId,
 });
 await branchDb.pushChanges({ description: "initialize branch" });

@@ -105,7 +105,7 @@ async function forwardSyncMasterToBranch(
     RepositoryLink.createCode(
       branchDb,
       IModelDb.repositoryModelId,
-      "example-code-value"
+      masterDb.iModelId
     )
   );
   let masterExternalSourceId: Id64String | undefined;
@@ -162,7 +162,7 @@ async function reverseSyncBranchToMaster(
     RepositoryLink.createCode(
       branchDb,
       IModelDb.repositoryModelId,
-      "example-code-value"
+      masterDb.iModelId
     )
   );
   let masterExternalSourceId: Id64String | undefined;

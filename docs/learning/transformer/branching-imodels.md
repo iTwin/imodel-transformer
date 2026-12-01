@@ -123,9 +123,11 @@ A custom [IModelTransformer.collectChanges]($transformer) receives changeset ran
 Create the branch iModel as a copy of the master, for example by using a master checkpoint as the branch's seed. Then call
 [initializeBranchProvenance]($transformer) on the branch and push its changes as a single changeset before any other branch edit.
 It inserts the ExternalSource that represents the master, provenance for elements and relationships without federation guids,
-and the scope [ExternalSourceAspect]($backend) that records the master-to-branch relationship. Pass the returned `targetScopeElementId`
+and the scope [ExternalSourceAspect]($backend) that records the master-to-branch relationship. The ExternalSource is in a
+[RepositoryLink]($backend) whose code value is the master's iModel id. Pass the returned `targetScopeElementId`
 as the `targetScopeElementId` option to later synchronizations. To use an existing element, such as the root subject, as the
-Target Scope Element, pass it as `targetScopeElementId` to `initializeBranchProvenance`.
+Target Scope Element, pass it as `targetScopeElementId` to `initializeBranchProvenance`. Unlike a transformation,
+`initializeBranchProvenance` doesn't default to the root subject.
 
 To create a filtered branch instead of a copy, run a full transformation from the master into an empty branch iModel.
 

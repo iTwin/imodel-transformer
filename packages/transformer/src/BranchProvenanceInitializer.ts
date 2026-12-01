@@ -64,8 +64,9 @@ export interface ProvenanceInitArgs {
   /**
    * An existing element in the branch that represents the master and scopes the branch's provenance.
    * Pass the same value as [[IModelTransformOptions.targetScopeElementId]] in later synchronizations.
-   * If omitted, a new [RepositoryLink]($backend) and [ExternalSource]($backend) that represent the master are inserted,
-   * and the ExternalSource is used.
+   * If omitted, a new [RepositoryLink]($backend) whose code value is the master's iModel id and an
+   * [ExternalSource]($backend) in it that represent the master are inserted, and the ExternalSource is used.
+   * Unlike [[IModelTransformer]], this does not default to the root subject.
    * @note The element must not already own a provenance scope aspect.
    */
   targetScopeElementId?: Id64String;
@@ -94,7 +95,7 @@ export interface ProvenanceInitResult {
  *   branch's changes from this call as a single changeset before making other changes to the branch;
  * - it inserts [ExternalSourceAspect]($backend) provenance only for elements and relationships that can't be correlated by
  *   FederationGuid. Use [[ProvenanceInitArgs.createFedGuidsForMaster]] to avoid inserting those aspects.
- * @note This function creates and ends its own [EditTxn]($backend) on the branch.
+ * @note This function creates and ends its own [EditTxn]($backend) on the branch, and abandons the branch changes if it throws.
  * @alpha
  */
 export async function initializeBranchProvenance(
@@ -117,31 +118,40 @@ export async function initializeBranchProvenance(
   if (args.targetScopeElementId !== undefined)
     await throwIfScopeProvenanceExists(args.branch, args.targetScopeElementId);
 
+  let masterRepoLinkId: Id64String | undefined;
+  let masterExternalSourceId: Id64String | undefined;
+  let targetScopeElementId = args.targetScopeElementId;
   let editTxn = new EditTxn(args.branch, "initializeBranchProvenance");
   editTxn.start();
-
-  if (args.createFedGuidsForMaster) {
-    // FIXME<LOW>: Consider enforcing that the master and branch dbs passed as part of ProvenanceInitArgs to this function
-    // are identical. https://github.com/iTwin/imodel-transformer/issues/138
-    args.master.withSqliteStatement(
-      `
+  try {
+    if (args.createFedGuidsForMaster) {
+      // FIXME<LOW>: Consider enforcing that the master and branch dbs passed as part of ProvenanceInitArgs to this function
+      // are identical. https://github.com/iTwin/imodel-transformer/issues/138
+      args.master.withSqliteStatement(
+        `
         UPDATE bis_Element
         SET FederationGuid=randomblob(16)
         WHERE FederationGuid IS NULL
       `,
-      (s) =>
-        assert(s.step() === DbResult.BE_SQLITE_DONE, args.master.getLastError())
-    );
-    const masterPath = args.master.pathName;
-    const reopenMaster = makeDbReopener(args.master);
-    args.master.close(); // prevent busy
-    args.branch.withSqliteStatement(
-      `ATTACH DATABASE '${pathToFileURL(`${masterPath}`)}?mode=ro' AS master`,
-      (s) =>
-        assert(s.step() === DbResult.BE_SQLITE_DONE, args.branch.getLastError())
-    );
-    args.branch.withSqliteStatement(
-      `
+        (s) =>
+          assert(
+            s.step() === DbResult.BE_SQLITE_DONE,
+            args.master.getLastError()
+          )
+      );
+      const masterPath = args.master.pathName;
+      const reopenMaster = makeDbReopener(args.master);
+      args.master.close(); // prevent busy
+      args.branch.withSqliteStatement(
+        `ATTACH DATABASE '${pathToFileURL(`${masterPath}`)}?mode=ro' AS master`,
+        (s) =>
+          assert(
+            s.step() === DbResult.BE_SQLITE_DONE,
+            args.branch.getLastError()
+          )
+      );
+      args.branch.withSqliteStatement(
+        `
       UPDATE main.bis_Element
       SET FederationGuid = (
         SELECT m.FederationGuid
@@ -149,91 +159,95 @@ export async function initializeBranchProvenance(
         WHERE m.Id=main.bis_Element.Id
       )`,
 
-      (s) =>
-        assert(s.step() === DbResult.BE_SQLITE_DONE, args.branch.getLastError())
-    );
-    args.branch.clearCaches(); // statements write lock attached db (clearing statement cache does not fix this)
-    editTxn.saveChanges();
-    editTxn.end();
-    args.branch.withSqliteStatement("DETACH DATABASE master", (s) => {
-      const res = s.step();
-      if (res !== DbResult.BE_SQLITE_DONE)
-        Logger.logTrace(
-          "initializeBranchProvenance",
-          `Error detaching db (we will close anyway): ${args.branch.getLastError()}`
-        );
-      // this is the case until native side changes
-      assert(res === DbResult.BE_SQLITE_ERROR, args.branch.getLastError());
-    });
-    args.branch.performCheckpoint();
+        (s) =>
+          assert(
+            s.step() === DbResult.BE_SQLITE_DONE,
+            args.branch.getLastError()
+          )
+      );
+      args.branch.clearCaches(); // statements write lock attached db (clearing statement cache does not fix this)
+      editTxn.saveChanges();
+      editTxn.end();
+      args.branch.withSqliteStatement("DETACH DATABASE master", (s) => {
+        const res = s.step();
+        if (res !== DbResult.BE_SQLITE_DONE)
+          Logger.logTrace(
+            "initializeBranchProvenance",
+            `Error detaching db (we will close anyway): ${args.branch.getLastError()}`
+          );
+        // this is the case until native side changes
+        assert(res === DbResult.BE_SQLITE_ERROR, args.branch.getLastError());
+      });
+      args.branch.performCheckpoint();
 
-    const reopenBranch = makeDbReopener(args.branch);
-    // close dbs because element cache could be invalid
-    args.branch.close();
-    [args.master, args.branch] = await Promise.all([
-      reopenMaster(),
-      reopenBranch(),
-    ]);
-    // Recreate editTxn on the reopened branch db
-    editTxn = new EditTxn(args.branch, "initializeBranchProvenance");
-    editTxn.start();
-  }
+      const reopenBranch = makeDbReopener(args.branch);
+      // close dbs because element cache could be invalid
+      args.branch.close();
+      [args.master, args.branch] = await Promise.all([
+        reopenMaster(),
+        reopenBranch(),
+      ]);
+      // Recreate editTxn on the reopened branch db
+      editTxn = new EditTxn(args.branch, "initializeBranchProvenance");
+      editTxn.start();
+    }
 
-  let masterRepoLinkId: Id64String | undefined;
-  let masterExternalSourceId: Id64String | undefined;
-  let targetScopeElementId = args.targetScopeElementId;
-  if (targetScopeElementId === undefined) {
-    // create an external source and owning repository link to use as our *Target Scope Element* for future synchronizations
-    masterRepoLinkId = editTxn.insertElement({
-      classFullName: RepositoryLink.classFullName,
-      code: RepositoryLink.createCode(
-        args.branch,
-        IModelDb.repositoryModelId,
-        "example-code-value"
-      ),
-      model: IModelDb.repositoryModelId,
-      url: args.masterUrl,
-      format: "iModel",
-      repositoryGuid: args.master.iModelId,
-      description: args.masterDescription,
-    } as RepositoryLinkProps);
+    if (targetScopeElementId === undefined) {
+      // create an external source and owning repository link to use as our *Target Scope Element* for future synchronizations
+      masterRepoLinkId = editTxn.insertElement({
+        classFullName: RepositoryLink.classFullName,
+        code: RepositoryLink.createCode(
+          args.branch,
+          IModelDb.repositoryModelId,
+          args.master.iModelId
+        ),
+        model: IModelDb.repositoryModelId,
+        url: args.masterUrl,
+        format: "iModel",
+        repositoryGuid: args.master.iModelId,
+        description: args.masterDescription,
+      } as RepositoryLinkProps);
 
-    masterExternalSourceId = editTxn.insertElement({
-      classFullName: ExternalSource.classFullName,
-      model: IModelDb.rootSubjectId,
-      code: Code.createEmpty(),
-      repository: new ExternalSourceIsInRepository(masterRepoLinkId),
-      connectorName: transformerPackageMetadata.name,
-      connectorVersion: transformerPackageMetadata.version,
-    } as ExternalSourceProps);
-    targetScopeElementId = masterExternalSourceId;
-  }
+      masterExternalSourceId = editTxn.insertElement({
+        classFullName: ExternalSource.classFullName,
+        model: IModelDb.rootSubjectId,
+        code: Code.createEmpty(),
+        repository: new ExternalSourceIsInRepository(masterRepoLinkId),
+        connectorName: transformerPackageMetadata.name,
+        connectorVersion: transformerPackageMetadata.version,
+      } as ExternalSourceProps);
+      targetScopeElementId = masterExternalSourceId;
+    }
 
-  editTxn.insertAspect(createScopeProvenance(args, targetScopeElementId));
+    editTxn.insertAspect(createScopeProvenance(args, targetScopeElementId));
 
-  const fedGuidlessElemsSql = `
+    const fedGuidlessElemsSql = `
     SELECT ECInstanceId AS id
     FROM Bis.Element
     WHERE FederationGuid IS NULL
       AND ECInstanceId NOT IN (0x1, 0xe, 0x10) /* ignore special elems */
   `;
-  const elemReader = args.branch.createQueryReader(
-    fedGuidlessElemsSql,
-    undefined,
-    { usePrimaryConn: true }
-  );
-  for await (const row of elemReader) {
-    const id: string = row.id;
-    const aspectProps = ProvenanceManager.initElementProvenanceOptions(id, id, {
-      isReverseSynchronization: false,
-      targetScopeElementId,
-      sourceDb: args.master,
-      targetDb: args.branch,
-    });
-    editTxn.insertAspect(aspectProps);
-  }
+    const elemReader = args.branch.createQueryReader(
+      fedGuidlessElemsSql,
+      undefined,
+      { usePrimaryConn: true }
+    );
+    for await (const row of elemReader) {
+      const id: string = row.id;
+      const aspectProps = ProvenanceManager.initElementProvenanceOptions(
+        id,
+        id,
+        {
+          isReverseSynchronization: false,
+          targetScopeElementId,
+          sourceDb: args.master,
+          targetDb: args.branch,
+        }
+      );
+      editTxn.insertAspect(aspectProps);
+    }
 
-  const fedGuidlessRelsSql = `
+    const fedGuidlessRelsSql = `
     SELECT erte.ECInstanceId as id
     FROM Bis.ElementRefersToElements erte
     JOIN bis.Element se
@@ -242,26 +256,30 @@ export async function initializeBranchProvenance(
       ON te.ECInstanceId=erte.TargetECInstanceId
       WHERE se.FederationGuid IS NULL
       OR te.FederationGuid IS NULL`;
-  const relReader = args.branch.createQueryReader(
-    fedGuidlessRelsSql,
-    undefined,
-    { usePrimaryConn: true }
-  );
-  for await (const row of relReader) {
-    const id: string = row.id;
-    const aspectProps =
-      await ProvenanceManager.initRelationshipProvenanceOptions(id, id, {
-        isReverseSynchronization: false,
-        targetScopeElementId,
-        sourceDb: args.master,
-        targetDb: args.branch,
-        forceOldRelationshipProvenanceMethod: false,
-      });
-    editTxn.insertAspect(aspectProps);
-  }
+    const relReader = args.branch.createQueryReader(
+      fedGuidlessRelsSql,
+      undefined,
+      { usePrimaryConn: true }
+    );
+    for await (const row of relReader) {
+      const id: string = row.id;
+      const aspectProps =
+        await ProvenanceManager.initRelationshipProvenanceOptions(id, id, {
+          isReverseSynchronization: false,
+          targetScopeElementId,
+          sourceDb: args.master,
+          targetDb: args.branch,
+          forceOldRelationshipProvenanceMethod: false,
+        });
+      editTxn.insertAspect(aspectProps);
+    }
 
-  editTxn.saveChanges();
-  editTxn.end();
+    editTxn.saveChanges();
+    editTxn.end();
+  } catch (err) {
+    if (editTxn.isActive) editTxn.end("abandon");
+    throw err;
+  }
 
   if (args.createFedGuidsForMaster === true) {
     args.master.close();

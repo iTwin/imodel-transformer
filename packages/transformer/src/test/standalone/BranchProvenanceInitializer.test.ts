@@ -336,6 +336,44 @@ describe("BranchProvenanceInitializer", () => {
       branchDb.close();
     }
   });
+
+  it("abandons its EditTxn when initialization fails", async () => {
+    const { masterDb, branchDb } = copyMasterAndBranch("failedInit");
+    try {
+      // a nonexistent scope element makes inserting the scope aspect fail after the EditTxn starts
+      await expect(
+        initializeBranchProvenance({
+          master: masterDb,
+          branch: branchDb,
+          targetScopeElementId: "0xfffffff",
+        })
+      ).rejects.toThrow();
+
+      expect(branchDb.txns.hasUnsavedChanges).to.be.false;
+      withEditTxn(branchDb, "after failed init", () => {});
+    } finally {
+      masterDb.close();
+      branchDb.close();
+    }
+  });
+
+  it("names the RepositoryLink after the master iModel", async () => {
+    const { masterDb, branchDb } = copyMasterAndBranch("repositoryLinkCode");
+    try {
+      const { masterRepositoryLinkId } = await initializeBranchProvenance({
+        master: masterDb,
+        branch: branchDb,
+      });
+
+      expect(
+        branchDb.elements.getElement<RepositoryLink>(masterRepositoryLinkId!)
+          .code.value
+      ).to.equal(masterDb.iModelId);
+    } finally {
+      masterDb.close();
+      branchDb.close();
+    }
+  });
 });
 
 /**
