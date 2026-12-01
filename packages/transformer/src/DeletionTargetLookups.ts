@@ -11,6 +11,7 @@ import {
   GuidString,
   Id64,
   Id64String,
+  Logger,
   OrderedId64Iterable,
 } from "@itwin/core-bentley";
 import { QueryBinder } from "@itwin/core-common";
@@ -19,6 +20,10 @@ import type {
   DeletionBatch,
   ExternalSourceAspectDeletionRecord,
 } from "./ChangesetScanner.js";
+import { TransformerLoggerCategory } from "./TransformerLoggerCategory.js";
+
+const loggerCategory: string = TransformerLoggerCategory.IModelTransformer;
+const maxLoggedDuplicateEsaElementIds = 5;
 
 function sortedValidIds(ids: Iterable<Id64String>): Id64String[] {
   const unique = new Set<Id64String>();
@@ -28,7 +33,8 @@ function sortedValidIds(ids: Iterable<Id64String>): Id64String[] {
 
 /**
  * Reads the identifier of each element's element-kind ExternalSourceAspect in `scopeId`, in one query.
- * When an element has several, the one with the lowest ECInstanceId is used.
+ * When an element has several, the one with the lowest ECInstanceId is used, and one warning summarizes how many
+ * elements had several.
  * @internal
  */
 export async function queryScopeEsaIdentifiersByElementId(
@@ -52,9 +58,20 @@ export async function queryScopeEsaIdentifiersByElementId(
     params,
     { usePrimaryConn: true }
   );
+  const elementIdsWithSeveralEsas = new Set<Id64String>();
   while (await reader.step()) {
     const elementId: Id64String = reader.current[0];
     if (!result.has(elementId)) result.set(elementId, reader.current[1]);
+    else elementIdsWithSeveralEsas.add(elementId);
+  }
+  if (elementIdsWithSeveralEsas.size > 0) {
+    const examples = [...elementIdsWithSeveralEsas]
+      .slice(0, maxLoggedDuplicateEsaElementIds)
+      .join(", ");
+    Logger.logWarning(
+      loggerCategory,
+      `${elementIdsWithSeveralEsas.size} source element(s) have several element ExternalSourceAspects in scope ${scopeId}; the one with the lowest ECInstanceId was used. Examples: ${examples}`
+    );
   }
   return result;
 }

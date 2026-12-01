@@ -13,7 +13,7 @@ import {
   withEditTxn,
 } from "@itwin/core-backend";
 import { Code, ExternalSourceAspectProps, IModel } from "@itwin/core-common";
-import { Guid, GuidString, Id64String } from "@itwin/core-bentley";
+import { Guid, GuidString, Id64String, Logger } from "@itwin/core-bentley";
 import {
   DeletionTargetResolver,
   queryFederationGuidsByElementId,
@@ -179,6 +179,7 @@ describe("DeletionTargetLookups", () => {
           return elements;
         });
 
+      const warnSpy = vi.spyOn(Logger, "logWarning");
       const result = await queryScopeEsaIdentifiersByElementId(
         sourceDb,
         IModel.rootSubjectId,
@@ -190,6 +191,10 @@ describe("DeletionTargetLookups", () => {
           [first, "0x101"],
           [second, "0x202"],
         ])
+      );
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][1]).toMatch(
+        new RegExp(`^1 source element\\(s\\) .*Examples: ${first}$`)
       );
     });
   });
