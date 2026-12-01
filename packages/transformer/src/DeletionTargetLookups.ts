@@ -139,6 +139,9 @@ export class DeletionTargetResolver {
       args.sourceDb,
       endpointIds
     );
+    // ESAs are stored in the provenance iModel, keyed by the IDs of its own elements. Only a reverse synchronization
+    // has the source as the provenance iModel, so only then can source element IDs be looked up in them. In a forward
+    // synchronization the ESAs are in the target, keyed by target element IDs, and federation GUIDs are used instead.
     const liveScopeEsaIdentifiers = args.isReverseSync
       ? await queryScopeEsaIdentifiersByElementId(
           args.sourceDb,
