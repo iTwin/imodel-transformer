@@ -151,7 +151,7 @@ async function runInitialTransform(
   editTxn.start();
   const transformer = new IModelTransformer(
     { source: sourceDb, target: editTxn },
-    { noProvenance: true }
+    { enableProvenance: false }
   );
   try {
     await transformer.processSchemas();
@@ -233,7 +233,7 @@ function createAspectHeavyScenario(
       transformer = new IModelTransformer(
         { source: sourceDb, target: importer },
         {
-          noProvenance: true,
+          enableProvenance: false,
           ...(argsForProcessChanges === undefined
             ? {}
             : { argsForProcessChanges }),
