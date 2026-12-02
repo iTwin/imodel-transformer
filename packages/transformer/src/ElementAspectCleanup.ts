@@ -143,6 +143,11 @@ export class ElementAspectCleanup {
     );
   }
 
+  /** Whether [[deleteUnretained]] would delete the aspect: it was recorded by [[collect]] and not yet retained. */
+  public isCandidate(aspectId: Id64String): boolean {
+    return this._candidateIds.has(aspectId);
+  }
+
   /** Removes an aspect from the deletion candidates because the importer reused or already deleted it. */
   public retain(aspectId: Id64String): void {
     this._candidateIds.delete(aspectId);

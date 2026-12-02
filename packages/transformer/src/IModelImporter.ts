@@ -25,7 +25,6 @@ import {
   IModel,
   IModelError,
   ModelProps,
-  QueryBinder,
   RelatedElement,
   SubCategoryProps,
 } from "@itwin/core-common";
@@ -190,6 +189,8 @@ export class IModelImporter {
   }
 
   private readonly _elementAspectCleanup: ElementAspectCleanup;
+  /** Whether one target class is a base class of another, keyed by both lowercase class full names. */
+  private readonly _isBaseClassCache = new Map<string, boolean>();
 
   /** Deletes replaceable ElementAspects that an owner batch did not reuse, through this importer's customized deletion callback.
    * @internal
@@ -707,33 +708,51 @@ export class IModelImporter {
 
   /** Import an ElementUniqueAspect into the target iModel.
    * @note Only an existing aspect of exactly `aspectProps.classFullName` on the owner is reused, and it is updated only when its properties differ.
-   * If there is none, the owner's unique aspects of a base or derived class are deleted through [[onDeleteElementAspect]] before the aspect is inserted, because iModel unique-aspect writes treat those classes as one slot.
+   * iModel unique-aspect writes treat base and derived classes as one slot: inserting replaces an aspect of a derived class, and deleting an aspect of a base class also deletes derived ones.
+   * So if there is no exact match, the owner's unique aspects of a base or derived class are deleted through [[onDeleteElementAspect]] before the aspect is inserted.
+   * If there is one, base-class aspects that the transformer would delete after the owner's aspects are imported are deleted first, and the aspect is inserted again if that deleted it too.
    * @returns the ID of the reused or inserted aspect
    */
   public async importElementUniqueAspect(
     aspectProps: ElementAspectProps
   ): Promise<Id64String> {
     const elementId = aspectProps.element.id;
-    const existing = this.getTargetAspects(
-      elementId,
-      aspectProps.classFullName
-    )[0];
-    if (existing === undefined) {
-      // iModel unique-aspect writes treat base and derived classes as one slot:
-      // inserting replaces an aspect of a derived class, and deleting an aspect
-      // of a base class also deletes derived ones. Delete related aspects first
-      // so deletion hooks run and later deletions cannot remove the new aspect.
-      for (const aspectId of await this.queryRelatedUniqueAspectIds(
+    const uniqueAspects =
+      this._elementAspectCleanup
+        .getAspects(elementId)
+        ?.filter((aspect) => aspect instanceof ElementUniqueAspect) ??
+      this.targetDb.elements.getAspects(
         elementId,
-        aspectProps.classFullName
-      )) {
-        this._elementAspectCleanup.retain(aspectId);
-        const aspect = tryGetAspect(this.targetDb, aspectId);
-        if (aspect !== undefined) await this.onDeleteElementAspect(aspect);
-      }
+        ElementUniqueAspect.classFullName
+      );
+    const existing = uniqueAspects.find((aspect) =>
+      isSameClass(aspect, aspectProps.classFullName)
+    );
+    const related = uniqueAspects.filter(
+      (aspect) =>
+        !isSameClass(aspect, aspectProps.classFullName) &&
+        this.areRelatedClasses(aspect.classFullName, aspectProps.classFullName)
+    );
+    if (existing === undefined) {
+      // Delete related aspects first so deletion hooks run and later deletions
+      // cannot remove the new aspect.
+      await this.deleteRelatedUniqueAspects(related);
       return this.onInsertElementAspect(aspectProps);
     }
     this._elementAspectCleanup.retain(existing.id);
+    // Deleting a base-class aspect after the import would also delete the
+    // matched aspect, so delete it now. Derived-class aspects can be left for
+    // the cleanup because deleting them doesn't affect a base class.
+    const doomedBases = related.filter(
+      (aspect) =>
+        this._elementAspectCleanup.isCandidate(aspect.id) &&
+        this.isBaseClassOf(aspect.classFullName, aspectProps.classFullName)
+    );
+    if (doomedBases.length > 0) {
+      await this.deleteRelatedUniqueAspects(doomedBases);
+      if (tryGetAspect(this.targetDb, existing.id) === undefined)
+        return this.onInsertElementAspect(aspectProps);
+    }
     if (hasEntityChanged(existing, aspectProps)) {
       aspectProps.id = existing.id;
       await this.onUpdateElementAspect(aspectProps);
@@ -758,43 +777,51 @@ export class IModelImporter {
     );
   }
 
-  /** Returns the element's unique aspects whose class is a base or derived class of `classFullName`, excluding that class itself. */
-  private async queryRelatedUniqueAspectIds(
-    elementId: Id64String,
-    classFullName: string
-  ): Promise<Id64String[]> {
-    // Most owners have no unique aspect of another class; the loaded batch
-    // aspects answer that without a query.
-    const loaded = this._elementAspectCleanup.getAspects(elementId);
-    if (
-      loaded !== undefined &&
-      !loaded.some(
-        (aspect) =>
-          aspect instanceof ElementUniqueAspect &&
-          !isSameClass(aspect, classFullName)
-      )
-    )
-      return [];
-    const ids: Id64String[] = [];
-    for await (const row of this.targetDb.createQueryReader(
-      `SELECT aspect.ECInstanceId id FROM bis.ElementUniqueAspect aspect
-       WHERE aspect.Element.Id = :elementId
-         AND aspect.ECClassId <> ec_classid(:classFullName)
-         AND (
-           aspect.ECClassId IN (
-             SELECT SourceECInstanceId FROM meta.ClassHasAllBaseClasses
-             WHERE TargetECInstanceId = ec_classid(:classFullName))
-           OR aspect.ECClassId IN (
-             SELECT TargetECInstanceId FROM meta.ClassHasAllBaseClasses
-             WHERE SourceECInstanceId = ec_classid(:classFullName)))`,
-      new QueryBinder()
-        .bindId("elementId", elementId)
-        .bindString("classFullName", classFullName.replace(".", ":")),
-      { usePrimaryConn: true }
-    )) {
-      ids.push(row.id);
+  /** Deletes unique aspects through [[onDeleteElementAspect]], skipping any that deleting an aspect of a base class already deleted. */
+  private async deleteRelatedUniqueAspects(
+    aspects: readonly ElementAspect[]
+  ): Promise<void> {
+    for (const { id } of aspects) {
+      this._elementAspectCleanup.retain(id);
+      const aspect = tryGetAspect(this.targetDb, id);
+      if (aspect !== undefined) await this.onDeleteElementAspect(aspect);
     }
-    return ids;
+  }
+
+  /** Whether either class is a base class of the other in the target schemas. */
+  private areRelatedClasses(
+    classFullName: string,
+    otherClassFullName: string
+  ): boolean {
+    return (
+      this.isBaseClassOf(classFullName, otherClassFullName) ||
+      this.isBaseClassOf(otherClassFullName, classFullName)
+    );
+  }
+
+  /** Whether `baseClassFullName` is a base class of `classFullName`, or the same class, in the target schemas. Results for classes that both exist are cached. */
+  private isBaseClassOf(
+    baseClassFullName: string,
+    classFullName: string
+  ): boolean {
+    const key = `${baseClassFullName}|${classFullName}`
+      .replace(/\./g, ":")
+      .toLowerCase();
+    const cached = this._isBaseClassCache.get(key);
+    if (cached !== undefined) return cached;
+    const schemaContext = this.targetDb.schemaContext;
+    const baseClass = schemaContext.getSchemaItemSync(
+      baseClassFullName,
+      EntityClass
+    );
+    const entityClass = schemaContext.getSchemaItemSync(
+      classFullName,
+      EntityClass
+    );
+    if (baseClass === undefined || entityClass === undefined) return false;
+    const result = entityClass.isSync(baseClass);
+    this._isBaseClassCache.set(key, result);
+    return result;
   }
 
   /** Import the collection of ElementMultiAspects into the target iModel.

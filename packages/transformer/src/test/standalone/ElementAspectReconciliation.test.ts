@@ -38,6 +38,7 @@ const multiA = `${schemaName}:MultiA`;
 const multiB = `${schemaName}:MultiB`;
 const derivedMultiA = `${schemaName}:DerivedMultiA`;
 const derivedUniqueA = `${schemaName}:DerivedUniqueA`;
+const uniqueB = `${schemaName}:UniqueB`;
 const keyed = `${schemaName}:Keyed`;
 
 // Derived classes are declared first so their ECClassIds sort before their base classes.
@@ -53,6 +54,10 @@ const schemaXml = `<?xml version="1.0" encoding="UTF-8"?>
     <BaseClass>UniqueA</BaseClass>
   </ECEntityClass>
   <ECEntityClass typeName="UniqueA">
+    <BaseClass>bis:ElementUniqueAspect</BaseClass>
+    <ECProperty propertyName="Value" typeName="string"/>
+  </ECEntityClass>
+  <ECEntityClass typeName="UniqueB">
     <BaseClass>bis:ElementUniqueAspect</BaseClass>
     <ECProperty propertyName="Value" typeName="string"/>
   </ECEntityClass>
@@ -127,10 +132,9 @@ function insertAspect(
   ownerId: Id64String,
   value: string
 ): Id64String {
-  const element =
-    classFullName === uniqueA || classFullName === derivedUniqueA
-      ? new ElementOwnsUniqueAspect(ownerId)
-      : new ElementOwnsMultiAspects(ownerId);
+  const element = [uniqueA, derivedUniqueA, uniqueB].includes(classFullName)
+    ? new ElementOwnsUniqueAspect(ownerId)
+    : new ElementOwnsMultiAspects(ownerId);
   return txn.insertAspect({
     classFullName,
     element,
@@ -597,6 +601,35 @@ describe("ElementAspect reconciliation", () => {
     const third = await transform();
     expectTargetMatchesSource(third.targetOwners);
     expectAspectWrites(third.importer, 1, 0, 1);
+  });
+
+  it("keeps a derived unique aspect when its base-class aspect is deleted", async () => {
+    const first = await transform();
+    // Inserting a derived unique aspect doesn't replace an existing base-class
+    // one, so the target owner ends up with both.
+    withEditTxn(targetDb, "add a derived unique aspect", (txn) =>
+      insertAspect(txn, derivedUniqueA, first.targetOwners[0], "o0-derived")
+    );
+    withEditTxn(sourceDb, "use derived class", (txn) => {
+      txn.deleteAspect(sourceAspectIds["o0-unique"]);
+      insertAspect(txn, derivedUniqueA, owners[0], "o0-derived");
+    });
+
+    const second = await transform();
+    expectTargetMatchesSource(second.targetOwners);
+    // Deleting the base-class aspect also deletes the derived one, which is
+    // inserted again.
+    expectAspectWrites(second.importer, 1, 0, 1);
+  });
+
+  it("finds related unique aspects without querying the class hierarchy", async () => {
+    withEditTxn(sourceDb, "add an unrelated unique aspect", (txn) =>
+      insertAspect(txn, uniqueB, owners[0], "o0-unique-b")
+    );
+    const reads = spyOnTargetReads();
+    const first = await transform();
+    expect(reads.stop().relatedUniqueQueries).to.equal(0);
+    expectTargetMatchesSource(first.targetOwners);
   });
 
   // A source schema migration can move aspects to another class. The moved
