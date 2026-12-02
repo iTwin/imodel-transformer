@@ -13,6 +13,7 @@ import {
 } from "@itwin/core-backend";
 import { Id64String } from "@itwin/core-bentley";
 import { QueryBinder } from "@itwin/core-common";
+import type { AspectRowRef } from "./BulkAspectWrites.js";
 
 /** Deletes replaceable ElementAspects for target owners while preserving excluded classes and transformer provenance aspects.
  * @internal
@@ -21,7 +22,10 @@ export class ElementAspectCleanup {
   public constructor(
     private readonly _targetDb: IModelDb,
     private readonly _editTxn: EditTxn,
-    private readonly _deleteAspect: (aspect: ElementAspect) => Promise<void>
+    private readonly _deleteAspect: (aspect: ElementAspect) => Promise<void>,
+    /** When it returns a callback, each page is deleted with that one call instead of loading and deleting aspects one at a time. */
+    private readonly _bulkDeleteAspects?: () =>
+      ((aspects: readonly AspectRowRef[]) => Promise<void>) | undefined
   ) {}
 
   /** Deletes replaceable unique and multi-aspects owned by the supplied target elements.
@@ -48,6 +52,7 @@ export class ElementAspectCleanup {
     const targetExcludedElementAspectClassFullNames = [
       ...excludedElementAspectClassFullNames,
     ].filter((classFullName) => this._targetDb.containsClass(classFullName));
+    const bulkDelete = this._bulkDeleteAspects?.();
     for (const aspectClassFullName of [
       ElementUniqueAspect.classFullName,
       ElementMultiAspect.classFullName,
@@ -62,18 +67,26 @@ export class ElementAspectCleanup {
       while (true) {
         // Drain the full page before deleting: mutating a table while a reader is still
         // scanning it is unsafe.
-        const candidateIds: Id64String[] = [];
+        const candidates: AspectRowRef[] = [];
         for await (const row of this._targetDb.createQueryReader(
           ecsql,
           params,
           { usePrimaryConn: true }
         )) {
-          candidateIds.push(row.id);
+          candidates.push({
+            id: row[0],
+            element: { id: row[1] },
+            classFullName: row[2],
+          });
         }
-        if (candidateIds.length === 0) break;
+        if (candidates.length === 0) break;
 
-        for (const aspectId of candidateIds) {
-          const aspect = this._targetDb.elements.getAspect(aspectId);
+        if (bulkDelete) {
+          await bulkDelete(candidates);
+          continue;
+        }
+        for (const { id } of candidates) {
+          const aspect = this._targetDb.elements.getAspect(id);
           await this._deleteAspect(aspect);
         }
       }
@@ -112,7 +125,7 @@ function replaceableAspectQuery(
   }
   const whereClause =
     conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-  const ecsql = `SELECT aspect.ECInstanceId as id
+  const ecsql = `SELECT aspect.ECInstanceId, aspect.Element.Id, ec_classname(aspect.ECClassId)
     FROM ${aspectClassFullName} aspect
     INNER JOIN IdSet(:elementIds) ids ON ids.id = aspect.Element.Id
     ${whereClause}

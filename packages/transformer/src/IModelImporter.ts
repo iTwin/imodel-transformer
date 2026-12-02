@@ -57,6 +57,22 @@ import {
 } from "./IModelTransformerError.js";
 import { planBulkDelete, queryKeptElements } from "./ElementBulkDelete.js";
 import { EntityExistenceCache } from "./EntityExistenceCache.js";
+import {
+  AspectRowRef,
+  BulkAspectWriteMode,
+  bulkDeleteAspects,
+  bulkInsertAspects,
+  bulkUpdateAspects,
+  ElementAspectWriteQueue,
+  resolveBulkAspectWriteMode,
+  timeAspectWrite,
+} from "./BulkAspectWrites.js";
+
+/** One write planned by [[IModelImporter.importElementMultiAspects]]. */
+type MultiAspectWrite =
+  | { kind: "insert"; props: ElementAspectProps; resultIndex: number }
+  | { kind: "update"; props: ElementAspectProps }
+  | { kind: "delete"; aspect: ElementMultiAspect };
 
 const loggerCategory: string = TransformerLoggerCategory.IModelImporter;
 
@@ -156,6 +172,11 @@ export interface IModelImportOptions {
    * @default true
    */
   skipPropagateChangesToRootElements?: boolean;
+  /** How ElementAspects are written. Defaults to the `TRANSFORMER_BULK_ASPECTS` environment variable, then `"batch"`.
+   * Bulk modes are ignored when a subclass overrides `onInsertElementAspect`, `onUpdateElementAspect`, or `onDeleteElementAspect`.
+   * @internal Prototype for the bulk ElementAspect APIs.
+   */
+  bulkAspectWrites?: BulkAspectWriteMode;
 }
 
 /** Base class for importing data into an iModel.
@@ -181,6 +202,28 @@ export class IModelImporter {
   }
 
   private readonly _elementAspectCleanup: ElementAspectCleanup;
+  private readonly _aspectWriteQueue: ElementAspectWriteQueue;
+
+  /** The effective [[BulkAspectWriteMode]]: `off` when a subclass overrides a single-aspect write hook.
+   * @internal
+   */
+  public get bulkAspectWriteMode(): BulkAspectWriteMode {
+    const proto = IModelImporter.prototype;
+    if (
+      this.onInsertElementAspect !== proto.onInsertElementAspect ||
+      this.onUpdateElementAspect !== proto.onUpdateElementAspect ||
+      this.onDeleteElementAspect !== proto.onDeleteElementAspect
+    )
+      return "off";
+    // Queued writes bypass these entry points, so batching would skip subclass overrides.
+    if (
+      this.options.bulkAspectWrites === "batch" &&
+      (this.importElementMultiAspects !== proto.importElementMultiAspects ||
+        this.importElementUniqueAspect !== proto.importElementUniqueAspect)
+    )
+      return "perOwner";
+    return this.options.bulkAspectWrites;
+  }
 
   /** Deletes replaceable ElementAspects through this importer's customized deletion callback.
    * @internal
@@ -256,12 +299,18 @@ export class IModelImporter {
       simplifyElementGeometry: options?.simplifyElementGeometry ?? false,
       skipPropagateChangesToRootElements:
         options?.skipPropagateChangesToRootElements ?? true,
+      bulkAspectWrites: resolveBulkAspectWriteMode(options?.bulkAspectWrites),
     };
     this._duplicateCodeValueMap = new Map<Id64String, string>();
+    this._aspectWriteQueue = new ElementAspectWriteQueue(this._editTxn);
     this._elementAspectCleanup = new ElementAspectCleanup(
       this.targetDb,
       this._editTxn,
-      async (aspect) => this.onDeleteElementAspect(aspect)
+      async (aspect) => this.onDeleteElementAspect(aspect),
+      () =>
+        this.bulkAspectWriteMode === "off"
+          ? undefined
+          : async (aspects) => this.deleteElementAspectsBulk(aspects)
     );
   }
 
@@ -660,6 +709,7 @@ export class IModelImporter {
       );
     }
     if (idsToDelete.size === 0) return;
+    await this.flushElementAspectWrites();
     await this.onDeleteElements(idsToDelete);
     // Element deletion cascades can remove descendants and their submodels.
     for (const cache of this._entityExistenceCaches)
@@ -677,6 +727,7 @@ export class IModelImporter {
 
   /** Delete the specified Model from the target iModel. */
   public async deleteModel(modelId: Id64String): Promise<void> {
+    await this.flushElementAspectWrites();
     await this.onDeleteModel(modelId);
     const modelReference = EntityReferences.fromEntityType(
       modelId,
@@ -713,6 +764,28 @@ export class IModelImporter {
     return aspects[0].id;
   }
 
+  /** Queues the import of an ElementUniqueAspect. `onId` receives the target aspect id, after [[flushElementAspectWrites]] for an insert.
+   * @internal Batch-mode prototype.
+   */
+  public queueElementUniqueAspect(
+    aspectProps: ElementAspectProps,
+    onId: (id: Id64String) => void
+  ): void {
+    const aspects: ElementAspect[] = this.targetDb.elements.getAspects(
+      aspectProps.element.id,
+      aspectProps.classFullName
+    );
+    if (aspects.length === 0) {
+      this._aspectWriteQueue.enqueueInsert(aspectProps, true, onId);
+      return;
+    }
+    if (hasEntityChanged(aspects[0], aspectProps)) {
+      aspectProps.id = aspects[0].id;
+      this._aspectWriteQueue.enqueueUpdate(aspectProps, true);
+    }
+    onId(aspects[0].id);
+  }
+
   /** Import the collection of ElementMultiAspects into the target iModel.
    * @param aspectPropsArray The ElementMultiAspects to import
    * @param filterFunc Optional filter func that is used to exclude target ElementMultiAspects that were added during iModel transformation from the update detection logic.
@@ -724,12 +797,86 @@ export class IModelImporter {
     /** caller must use this to enforce any aspects added by IModelTransformer are not considered for update */
     filterFunc: (a: ElementMultiAspect) => boolean = () => true
   ): Promise<Id64String[]> {
+    const { writes, result } = this.planElementMultiAspects(
+      aspectPropsArray,
+      filterFunc
+    );
+
+    if (this.bulkAspectWriteMode === "off") {
+      for (const write of writes) {
+        if (write.kind === "insert")
+          result[write.resultIndex] = await this.onInsertElementAspect(
+            write.props
+          );
+        else if (write.kind === "update")
+          await this.onUpdateElementAspect(write.props);
+        else await this.onDeleteElementAspect(write.aspect);
+      }
+    } else {
+      const deletes: ElementMultiAspect[] = [];
+      const updates: ElementAspectProps[] = [];
+      const inserts: Array<{ props: ElementAspectProps; resultIndex: number }> =
+        [];
+      for (const write of writes) {
+        if (write.kind === "insert") inserts.push(write);
+        else if (write.kind === "update") updates.push(write.props);
+        else deletes.push(write.aspect);
+      }
+      await this.deleteElementAspectsBulk(deletes);
+      await this.updateElementAspectsBulk(updates);
+      const ids = await this.insertElementAspectsBulk(
+        inserts.map((i) => i.props)
+      );
+      inserts.forEach((insert, index) => {
+        result[insert.resultIndex] = ids[index];
+      });
+    }
+
+    assert(result.every((r) => r !== undefined));
+    return result;
+  }
+
+  /** Queues the import of one owner's ElementMultiAspects. `onId` receives each input index and its target aspect id, after [[flushElementAspectWrites]] for inserts.
+   * @internal Batch-mode prototype.
+   */
+  public queueElementMultiAspects(
+    aspectPropsArray: ElementAspectProps[],
+    filterFunc: (a: ElementMultiAspect) => boolean,
+    onId: (index: number, id: Id64String) => void
+  ): void {
+    const { writes, result } = this.planElementMultiAspects(
+      aspectPropsArray,
+      filterFunc
+    );
+    for (const write of writes) {
+      if (write.kind === "insert") {
+        const index = write.resultIndex;
+        this._aspectWriteQueue.enqueueInsert(write.props, true, (id) =>
+          onId(index, id)
+        );
+      } else if (write.kind === "update")
+        this._aspectWriteQueue.enqueueUpdate(write.props, true);
+      else this._aspectWriteQueue.enqueueDelete(write.aspect, true);
+    }
+    result.forEach((id, index) => {
+      if (id !== undefined) onId(index, id);
+    });
+  }
+
+  /** Compares proposed ElementMultiAspects with the owner's current target aspects, class by class.
+   * Returns the writes in the order the per-aspect path issues them, and the ids known before writing (inserted rows are `undefined`).
+   */
+  private planElementMultiAspects(
+    aspectPropsArray: ElementAspectProps[],
+    filterFunc: (a: ElementMultiAspect) => boolean
+  ): { writes: MultiAspectWrite[]; result: Array<Id64String | undefined> } {
     const result = new Array<Id64String | undefined>(
       aspectPropsArray.length
     ).fill(undefined);
+    const writes: MultiAspectWrite[] = [];
 
     if (aspectPropsArray.length === 0) {
-      return result as Id64String[];
+      return { writes, result };
     }
 
     const elementId: Id64String = aspectPropsArray[0].element.id;
@@ -749,48 +896,161 @@ export class IModelImporter {
       aspectClassFullName,
       proposedAspects,
     ] of proposedAspectsByClass) {
-      const currentAspects = this.targetDb.elements
-        .getAspects(elementId, aspectClassFullName)
-        .map((props, index) => ({ props, index }) as const)
-        .filter(({ props }) => filterFunc(props));
+      const currentAspects = (
+        this.targetDb.elements.getAspects(
+          elementId,
+          aspectClassFullName
+        ) as ElementMultiAspect[]
+      ).filter((props) => filterFunc(props));
 
-      if (proposedAspects.length >= currentAspects.length) {
-        for (let index = 0; index < proposedAspects.length; index++) {
-          const { props, index: resultIndex } = proposedAspects[index];
-          let id: Id64String;
-          if (index < currentAspects.length) {
-            id = currentAspects[index].props.id;
-            props.id = id;
-            if (hasEntityChanged(currentAspects[index].props, props)) {
-              await this.onUpdateElementAspect(props);
-            }
-            id = props.id;
-          } else {
-            id = await this.onInsertElementAspect(props);
-          }
-          result[resultIndex] = id;
-        }
-      } else {
-        for (let index = 0; index < currentAspects.length; index++) {
-          const { props } = currentAspects[index];
-          if (index < proposedAspects.length) {
-            const { props: proposedProps, index: resultIndex } =
-              proposedAspects[index];
-            const id = props.id;
-            proposedProps.id = id;
-            if (hasEntityChanged(props, proposedProps)) {
-              await this.onUpdateElementAspect(proposedProps);
-            }
-            result[resultIndex] = id;
-          } else {
-            await this.onDeleteElementAspect(props);
-          }
+      const count = Math.max(proposedAspects.length, currentAspects.length);
+      for (let index = 0; index < count; index++) {
+        const proposed = proposedAspects[index];
+        const current = currentAspects[index];
+        if (proposed === undefined) {
+          writes.push({ kind: "delete", aspect: current });
+        } else if (current === undefined) {
+          writes.push({
+            kind: "insert",
+            props: proposed.props,
+            resultIndex: proposed.index,
+          });
+        } else {
+          proposed.props.id = current.id;
+          if (hasEntityChanged(current, proposed.props))
+            writes.push({ kind: "update", props: proposed.props });
+          result[proposed.index] = current.id;
         }
       }
     }
 
-    assert(result.every((r) => r !== undefined));
-    return result;
+    return { writes, result };
+  }
+
+  /** Inserts aspects with one bulk call, keeping per-aspect logging and progress. */
+  private async insertElementAspectsBulk(
+    propsArray: readonly ElementAspectProps[]
+  ): Promise<Id64String[]> {
+    if (propsArray.length === 0) return [];
+    let ids: Id64String[];
+    try {
+      ids = bulkInsertAspects(this._editTxn, propsArray);
+    } catch (error) {
+      this.throwIfAspectClassNotFound(propsArray, error);
+      throw error;
+    }
+    for (const props of propsArray)
+      Logger.logInfo(
+        loggerCategory,
+        `Inserted ${this.formatElementAspectForLogger(props)}`
+      );
+    await this.trackProgress(propsArray.length);
+    return ids;
+  }
+
+  /** Updates aspects with one bulk call, keeping per-aspect logging and progress. */
+  private async updateElementAspectsBulk(
+    propsArray: readonly ElementAspectProps[]
+  ): Promise<void> {
+    if (propsArray.length === 0) return;
+    bulkUpdateAspects(this._editTxn, propsArray);
+    for (const props of propsArray)
+      Logger.logInfo(
+        loggerCategory,
+        `Updated ${this.formatElementAspectForLogger(props)}`
+      );
+    await this.trackProgress(propsArray.length);
+  }
+
+  /** Deletes aspects with one bulk call, keeping per-aspect logging and progress. */
+  private async deleteElementAspectsBulk(
+    aspects: readonly AspectRowRef[]
+  ): Promise<void> {
+    if (aspects.length === 0) return;
+    bulkDeleteAspects(this._editTxn, aspects);
+    for (const aspect of aspects)
+      Logger.logInfo(
+        loggerCategory,
+        `Deleted ${this.formatElementAspectForLogger(aspect)}`
+      );
+    await this.trackProgress(aspects.length);
+  }
+
+  /** Throws [[IModelTransformerError.TargetClassNotFound]] for the first aspect whose class the target iModel lacks. */
+  private throwIfAspectClassNotFound(
+    propsArray: Iterable<ElementAspectProps>,
+    error: unknown
+  ): void {
+    for (const props of propsArray) {
+      if (this.targetDb.containsClass(props.classFullName)) continue;
+      ITwinError.throwError({
+        iTwinErrorId: {
+          scope: IModelTransformerErrorScope,
+          key: IModelTransformerError.TargetClassNotFound,
+        },
+        message: `ElementAspect class "${props.classFullName}" not found in the target iModel. Was the latest version of the schema imported?`,
+        cause: error,
+      });
+    }
+  }
+
+  /** Queues an ElementAspect insert that the importer does not log or count toward progress, such as transformer provenance.
+   * @internal Batch-mode prototype.
+   */
+  public queueUntrackedElementAspectInsert(
+    aspectProps: ElementAspectProps,
+    onId?: (id: Id64String) => void
+  ): void {
+    this._aspectWriteQueue.enqueueInsert(aspectProps, false, onId);
+  }
+
+  /** Queues an ElementAspect update that the importer does not log or count toward progress, such as transformer provenance.
+   * @internal Batch-mode prototype.
+   */
+  public queueUntrackedElementAspectUpdate(
+    aspectProps: ElementAspectProps
+  ): void {
+    this._aspectWriteQueue.enqueueUpdate(aspectProps, false);
+  }
+
+  /** Writes queued ElementAspect writes without reporting progress. Returns the number of tracked rows written.
+   * @internal Batch-mode prototype.
+   */
+  public flushElementAspectWritesSync(): number {
+    if (this._aspectWriteQueue.size === 0) return 0;
+    const inserts = this._aspectWriteQueue.pendingInserts;
+    try {
+      return this._aspectWriteQueue.flush((kind, props) => {
+        const verb =
+          kind === "insert"
+            ? "Inserted"
+            : kind === "update"
+              ? "Updated"
+              : "Deleted";
+        Logger.logInfo(
+          loggerCategory,
+          `${verb} ${this.formatElementAspectForLogger(props)}`
+        );
+      });
+    } catch (error) {
+      this.throwIfAspectClassNotFound(inserts, error);
+      throw error;
+    }
+  }
+
+  /** Writes queued ElementAspect writes and reports their progress.
+   * @internal Batch-mode prototype.
+   */
+  public async flushElementAspectWrites(): Promise<void> {
+    const tracked = this.flushElementAspectWritesSync();
+    if (tracked > 0) await this.trackProgress(tracked);
+  }
+
+  /** Drops queued ElementAspect writes.
+   * @internal Batch-mode prototype.
+   */
+  public discardElementAspectWrites(): void {
+    this._aspectWriteQueue.discard();
   }
 
   /** Insert the ElementAspect into the target iModel.
@@ -800,7 +1060,9 @@ export class IModelImporter {
     aspectProps: ElementAspectProps
   ): Promise<Id64String> {
     try {
-      const id = this._editTxn.insertAspect(aspectProps);
+      const id = timeAspectWrite("insert", 1, () =>
+        this._editTxn.insertAspect(aspectProps)
+      );
       Logger.logInfo(
         loggerCategory,
         `Inserted ${this.formatElementAspectForLogger(aspectProps)}`
@@ -808,16 +1070,7 @@ export class IModelImporter {
       await this.trackProgress();
       return id;
     } catch (error) {
-      if (!this.targetDb.containsClass(aspectProps.classFullName)) {
-        ITwinError.throwError({
-          iTwinErrorId: {
-            scope: IModelTransformerErrorScope,
-            key: IModelTransformerError.TargetClassNotFound,
-          },
-          message: `ElementAspect class "${aspectProps.classFullName}" not found in the target iModel. Was the latest version of the schema imported?`,
-          cause: error,
-        });
-      }
+      this.throwIfAspectClassNotFound([aspectProps], error);
       throw error;
     }
   }
@@ -828,7 +1081,7 @@ export class IModelImporter {
   protected async onUpdateElementAspect(
     aspectProps: ElementAspectProps
   ): Promise<void> {
-    this._editTxn.updateAspect(aspectProps);
+    timeAspectWrite("update", 1, () => this._editTxn.updateAspect(aspectProps));
     Logger.logInfo(
       loggerCategory,
       `Updated ${this.formatElementAspectForLogger(aspectProps)}`
@@ -842,7 +1095,9 @@ export class IModelImporter {
   protected async onDeleteElementAspect(
     targetElementAspect: ElementAspect
   ): Promise<void> {
-    this._editTxn.deleteAspect(targetElementAspect.id);
+    timeAspectWrite("delete", 1, () =>
+      this._editTxn.deleteAspect(targetElementAspect.id)
+    );
     Logger.logInfo(
       loggerCategory,
       `Deleted ${this.formatElementAspectForLogger(targetElementAspect)}`
@@ -852,7 +1107,7 @@ export class IModelImporter {
 
   /** Format an ElementAspect for the Logger. */
   private formatElementAspectForLogger(
-    elementAspectProps: ElementAspectProps | ElementAspect
+    elementAspectProps: ElementAspectProps | AspectRowRef
   ): string {
     return `${elementAspectProps.classFullName} elementId=[${elementAspectProps.element.id}]`;
   }
@@ -979,6 +1234,7 @@ export class IModelImporter {
   public async deleteRelationship(
     relationshipProps: RelationshipPropsForDelete
   ): Promise<void> {
+    await this.flushElementAspectWrites();
     await this.onDeleteRelationship(relationshipProps);
   }
 
@@ -1113,6 +1369,7 @@ export class IModelImporter {
    * composing the transformer's lower-level subset processing methods.
    */
   public finalize(): void {
+    this.flushElementAspectWritesSync();
     this.resolveDuplicateCodeValues();
   }
 }
