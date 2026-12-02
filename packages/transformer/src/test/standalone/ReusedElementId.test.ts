@@ -260,6 +260,60 @@ describe("Source element ID reused by a different element", () => {
       });
     }
 
+    it(`deletes the target element when the element that reused the ID is deleted too (${provenanceKind} provenance)`, async () => {
+      const categoryId = withEditTxn(sourceDb, "insert Cat1", (txn) =>
+        SpatialCategory.insert(txn, IModel.dictionaryId, "Cat1", {})
+      );
+      await sourceDb.pushChanges({ description: "insert Cat1" });
+      await transform(options, "process all");
+
+      await editSource("delete Cat1", (txn) =>
+        txn.deleteDefinitionElements([categoryId])
+      );
+      await editSource("insert New Subject", (txn) =>
+        insertSubjectWithId(txn, categoryId, "New Subject")
+      );
+      await editSource("delete New Subject", (txn) =>
+        txn.deleteElement(categoryId)
+      );
+
+      await transform(
+        { ...options, argsForProcessChanges: {} },
+        "process changes"
+      );
+
+      expect(categoryTargetId("Cat1")).to.be.undefined;
+      expect(subjectTargetId("New Subject")).to.be.undefined;
+    });
+
+    it(`inserts the element that reused the ID with preserved element IDs (${provenanceKind} provenance)`, async () => {
+      const preserveIdsOptions = {
+        ...options,
+        preserveElementIdsForFiltering: true,
+      };
+      const categoryId = withEditTxn(sourceDb, "insert Cat1", (txn) =>
+        SpatialCategory.insert(txn, IModel.dictionaryId, "Cat1", {})
+      );
+      await sourceDb.pushChanges({ description: "insert Cat1" });
+      await transform(preserveIdsOptions, "process all");
+      expect(categoryTargetId("Cat1")).to.equal(categoryId);
+
+      await editSource("delete Cat1", (txn) =>
+        txn.deleteDefinitionElements([categoryId])
+      );
+      await editSource("insert New Subject", (txn) =>
+        insertSubjectWithId(txn, categoryId, "New Subject")
+      );
+
+      await transform(
+        { ...preserveIdsOptions, argsForProcessChanges: {} },
+        "process changes"
+      );
+
+      expect(categoryTargetId("Cat1")).to.be.undefined;
+      expect(subjectTargetId("New Subject")).to.equal(categoryId);
+    });
+
     it(`keeps the Code of an element of another class that reuses the ID and the Code (${provenanceKind} provenance)`, async () => {
       const partitionProps = (classFullName: string) => ({
         classFullName,

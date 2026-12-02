@@ -2580,6 +2580,15 @@ export class IModelTransformer extends IModelExportHandler {
         );
       }
     }
+
+    // With preserved element IDs, the old target has the reused ID, which the new element is inserted with.
+    if (
+      this._options.preserveElementIdsForFiltering &&
+      this._oldTargetsOfReusedSourceIds.size > 0
+    )
+      await this.importer.deleteElements(
+        this.takeOldTargetsOfReusedSourceIds()
+      );
   }
 
   /**
