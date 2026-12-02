@@ -354,6 +354,8 @@ export class ChangesetScanner {
   /**
    * Reads the federation GUIDs that elements had before an update in a changeset. Only called when the changeset reuses
    * element IDs, because `PropertyFilter.InstanceKeyAndIdentifiers` doesn't return the federation GUIDs of updates.
+   * An update only records the columns it changes, so an element whose federation GUID the update didn't change gets
+   * the GUID it has in the iModel.
    * @returns the old federation GUID of each requested element that had one.
    */
   private static readOldFederationGuids(
@@ -372,13 +374,27 @@ export class ChangesetScanner {
       propNames: ["FederationGuid"],
     });
     const result = new Map<Id64String, string>();
-    for (const change of changeUnifier.instances())
-      if (
-        change.$meta.stage === "Old" &&
-        change.FederationGuid &&
-        elementIds.has(change.ECInstanceId)
-      )
+    const changedIds = new Set<Id64String>();
+    for (const change of changeUnifier.instances()) {
+      if (!change.FederationGuid || !elementIds.has(change.ECInstanceId))
+        continue;
+      changedIds.add(change.ECInstanceId);
+      if (change.$meta.stage === "Old")
         result.set(change.ECInstanceId, change.FederationGuid);
+    }
+    for (const elementId of elementIds) {
+      if (changedIds.has(elementId)) continue;
+      const federationGuid = iModel.withPreparedSqliteStatement(
+        "SELECT FederationGuid FROM bis_Element WHERE Id=?",
+        (stmt) => {
+          stmt.bindId(1, elementId);
+          return stmt.nextRow() && !stmt.isValueNull(0)
+            ? stmt.getValueGuid(0)
+            : undefined;
+        }
+      );
+      if (federationGuid !== undefined) result.set(elementId, federationGuid);
+    }
     return result;
   }
 }

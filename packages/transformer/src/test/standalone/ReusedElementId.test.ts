@@ -91,10 +91,14 @@ describe("Source element ID reused by a different element", () => {
   function insertSubjectWithId(
     txn: EditTxn,
     id: Id64String,
-    codeValue: string
+    codeValue: string,
+    federationGuid?: GuidString
   ) {
     const subject = Subject.create(sourceDb, IModel.rootSubjectId, codeValue);
-    txn.insertElement({ ...subject.toJSON(), id }, { forceUseId: true });
+    txn.insertElement(
+      { ...subject.toJSON(), id, federationGuid },
+      { forceUseId: true }
+    );
   }
 
   function subjectTargetId(codeValue: string) {
@@ -172,15 +176,26 @@ describe("Source element ID reused by a different element", () => {
       : "federation guid";
     const options = { forceExternalSourceAspectProvenance };
 
-    for (const sameChangeset of [true, false]) {
+    for (const [sameChangeset, keepFederationGuid] of [
+      [true, false],
+      [false, false],
+      [true, true],
+      [false, true],
+    ]) {
       const changesets = sameChangeset
         ? "the same changeset"
         : "separate changesets";
+      const federationGuid = keepFederationGuid
+        ? " with the deleted element's federation guid"
+        : "";
 
-      it(`replaces the target element when an element of another class reuses the ID in ${changesets} (${provenanceKind} provenance)`, async () => {
+      it(`replaces the target element when an element of another class${federationGuid} reuses the ID in ${changesets} (${provenanceKind} provenance)`, async () => {
         const categoryId = withEditTxn(sourceDb, "insert Cat1", (txn) =>
           SpatialCategory.insert(txn, IModel.dictionaryId, "Cat1", {})
         );
+        const newFederationGuid = keepFederationGuid
+          ? sourceDb.elements.getElement(categoryId).federationGuid
+          : undefined;
         await sourceDb.pushChanges({ description: "insert Cat1" });
         await transform(options, "process all");
         expect(categoryTargetId("Cat1")).to.not.be.undefined;
@@ -188,11 +203,21 @@ describe("Source element ID reused by a different element", () => {
         await editSource("delete Cat1", (txn) => {
           txn.deleteDefinitionElements([categoryId]);
           if (sameChangeset)
-            insertSubjectWithId(txn, categoryId, "New Subject");
+            insertSubjectWithId(
+              txn,
+              categoryId,
+              "New Subject",
+              newFederationGuid
+            );
         });
         if (!sameChangeset)
           await editSource("insert New Subject", (txn) =>
-            insertSubjectWithId(txn, categoryId, "New Subject")
+            insertSubjectWithId(
+              txn,
+              categoryId,
+              "New Subject",
+              newFederationGuid
+            )
           );
 
         await transform(
@@ -201,6 +226,11 @@ describe("Source element ID reused by a different element", () => {
         );
 
         expect(subjectTargetId("New Subject")).to.not.be.undefined;
+        if (newFederationGuid !== undefined)
+          expect(
+            targetDb.elements.getElement(subjectTargetId("New Subject")!)
+              .federationGuid
+          ).to.equal(newFederationGuid);
         expect(categoryTargetId("Cat1")).to.be.undefined;
         expect(
           IModelTestUtils.count(

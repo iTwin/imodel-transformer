@@ -1390,7 +1390,20 @@ export class IModelTransformer extends IModelExportHandler {
       const targetElementId = this.targetDb.elements.getIdFromFederationGuid(
         sourceElement.federationGuid
       );
-      if (targetElementId !== undefined && Id64.isValid(targetElementId)) {
+      if (
+        targetElementId !== undefined &&
+        Id64.isValid(targetElementId) &&
+        this._oldTargetsOfReusedSourceIds.get(targetElementId) ===
+          sourceElement.id
+      ) {
+        // The element that reused this ID kept the deleted element's FederationGuid, so it matches the old target,
+        // which may have a different class. Delete the old target now so the new element can be inserted with it.
+        this._oldTargetsOfReusedSourceIds.delete(targetElementId);
+        await this.importer.deleteElements(new Set([targetElementId]));
+      } else if (
+        targetElementId !== undefined &&
+        Id64.isValid(targetElementId)
+      ) {
         this.context.remapElement(sourceElement.id, targetElementId); // record that the targetElement was found
         return targetElementId;
       }
