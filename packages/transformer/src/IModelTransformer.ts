@@ -1398,8 +1398,7 @@ export class IModelTransformer extends IModelExportHandler {
       ) {
         // The element that reused this ID kept the deleted element's FederationGuid, so it matches the old target,
         // which may have a different class. Delete the old target now so the new element can be inserted with it.
-        this._oldTargetsOfReusedSourceIds.delete(targetElementId);
-        await this.importer.deleteElements(new Set([targetElementId]));
+        await this.deleteOldTargetOfReusedSourceId(targetElementId);
       } else if (
         targetElementId !== undefined &&
         Id64.isValid(targetElementId)
@@ -1424,6 +1423,13 @@ export class IModelTransformer extends IModelExportHandler {
     const maybeTargetElem =
       this.targetDb.elements.getElement(maybeTargetElementId);
     if (maybeTargetElem.classFullName !== targetElementProps.classFullName) {
+      // An old target of a reused source element ID would be deleted later anyway. Delete it now so the element is
+      // inserted with its Code.
+      if (
+        this._oldTargetsOfReusedSourceIds.has(maybeTargetElementId) &&
+        (await this.deleteOldTargetOfReusedSourceId(maybeTargetElementId))
+      )
+        return Id64.invalid;
       targetElementProps.code = Code.createEmpty(); // clear out invalid code
       return Id64.invalid;
     }
@@ -1662,6 +1668,21 @@ export class IModelTransformer extends IModelExportHandler {
     }
     this._oldTargetsOfReusedSourceIds.clear();
     return targetElementIds;
+  }
+
+  /**
+   * Deletes an old target of a reused source element ID before the other deletions, when an element of another class
+   * matches it by FederationGuid or Code and needs that identity.
+   * @returns whether the target was deleted. The importer keeps a target that something else still uses.
+   */
+  private async deleteOldTargetOfReusedSourceId(
+    targetElementId: Id64String
+  ): Promise<boolean> {
+    this._oldTargetsOfReusedSourceIds.delete(targetElementId);
+    await this.importer.deleteElements(new Set([targetElementId]));
+    return (
+      this.targetDb.elements.tryGetElementProps(targetElementId) === undefined
+    );
   }
 
   /** Override of [IModelExportHandler.onExportModel]($transformer) that is called when a Model should be exported from the source iModel.
@@ -2678,6 +2699,23 @@ export class IModelTransformer extends IModelExportHandler {
     // The deleted element was inserted since the last synchronization and never reached the target.
     if (!targetId) return;
 
+    // The old target's provenance aspect for the reused ID would map the ID back to it in later synchronizations if the
+    // target survives: when another source element updates it, matches it by Code, or still uses it.
+    if (!isReverseSync) {
+      const provenanceAspect =
+        await ProvenanceManager.queryScopeExternalSourceAspect(this.targetDb, {
+          classFullName: ExternalSourceAspect.classFullName,
+          element: { id: targetId },
+          scope: { id: this.targetScopeElementId },
+          kind: ExternalSourceAspect.Kind.Element,
+          identifier: sourceId,
+        });
+      if (provenanceAspect !== undefined)
+        (await this._provenanceManager.getProvenanceEditTxn()).deleteAspect(
+          provenanceAspect.aspectId
+        );
+    }
+
     const sourceIdWithOldIdentity =
       deletion.federationGuid !== undefined
         ? this.sourceDb.elements.getIdFromFederationGuid(
@@ -2687,26 +2725,9 @@ export class IModelTransformer extends IModelExportHandler {
     const oldIdentityMoved =
       sourceIdWithOldIdentity !== undefined &&
       sourceIdWithOldIdentity !== sourceId;
-    if (!oldIdentityMoved && !alreadyImportedElementInserts.has(targetId)) {
+    // Otherwise another source element now maps to the old target and updates it.
+    if (!oldIdentityMoved && !alreadyImportedElementInserts.has(targetId))
       this._oldTargetsOfReusedSourceIds.set(targetId, sourceId);
-      return;
-    }
-
-    // Another source element now maps to the old target. Its provenance aspect for the reused ID, if any, would
-    // otherwise map the reused ID back to that target in later synchronizations.
-    if (isReverseSync) return;
-    const provenanceAspect =
-      await ProvenanceManager.queryScopeExternalSourceAspect(this.targetDb, {
-        classFullName: ExternalSourceAspect.classFullName,
-        element: { id: targetId },
-        scope: { id: this.targetScopeElementId },
-        kind: ExternalSourceAspect.Kind.Element,
-        identifier: sourceId,
-      });
-    if (provenanceAspect !== undefined)
-      (await this._provenanceManager.getProvenanceEditTxn()).deleteAspect(
-        provenanceAspect.aspectId
-      );
   }
 
   /**

@@ -7,12 +7,15 @@ import { afterEach, beforeEach, expect } from "vitest";
 import { installCheckpointDownload } from "@itwin/imodel-transformer-test-utils";
 import {
   BriefcaseDb,
+  DefinitionPartition,
   EditTxn,
   ExternalSourceAspect,
   PhysicalModel,
   PhysicalObject,
+  PhysicalPartition,
   SpatialCategory,
   Subject,
+  SubjectOwnsPartitionElements,
   withEditTxn,
 } from "@itwin/core-backend";
 import { AccessToken, GuidString, Id64String } from "@itwin/core-bentley";
@@ -256,6 +259,101 @@ describe("Source element ID reused by a different element", () => {
         ).to.equal("updated");
       });
     }
+
+    it(`keeps the Code of an element of another class that reuses the ID and the Code (${provenanceKind} provenance)`, async () => {
+      const partitionProps = (classFullName: string) => ({
+        classFullName,
+        model: IModel.repositoryModelId,
+        parent: new SubjectOwnsPartitionElements(IModel.rootSubjectId),
+        code: PhysicalPartition.createCode(
+          sourceDb,
+          IModel.rootSubjectId,
+          "Partition1"
+        ),
+      });
+      const partitionId = withEditTxn(sourceDb, "insert Partition1", (txn) =>
+        txn.insertElement(partitionProps(PhysicalPartition.classFullName))
+      );
+      await sourceDb.pushChanges({ description: "insert Partition1" });
+      await transform(options, "process all");
+
+      await editSource("delete Partition1", (txn) =>
+        txn.deleteElement(partitionId)
+      );
+      await editSource("insert DefinitionPartition1", (txn) =>
+        txn.insertElement(
+          {
+            ...partitionProps(DefinitionPartition.classFullName),
+            id: partitionId,
+          },
+          { forceUseId: true }
+        )
+      );
+
+      await transform(
+        { ...options, argsForProcessChanges: {} },
+        "process changes"
+      );
+
+      const targetId = targetDb.elements.queryElementIdByCode(
+        PhysicalPartition.createCode(
+          targetDb,
+          IModel.rootSubjectId,
+          "Partition1"
+        )
+      );
+      expect(targetId).to.not.be.undefined;
+      expect(targetDb.elements.getElement(targetId!).classFullName).to.equal(
+        DefinitionPartition.classFullName
+      );
+      expect(
+        IModelTestUtils.count(targetDb, PhysicalPartition.classFullName)
+      ).to.equal(0);
+    });
+
+    it(`removes the reused ID's provenance from an old target that another element matches by Code (${provenanceKind} provenance)`, async () => {
+      const categoryId = withEditTxn(sourceDb, "insert Cat1", (txn) =>
+        SpatialCategory.insert(txn, IModel.dictionaryId, "Cat1", {})
+      );
+      await sourceDb.pushChanges({ description: "insert Cat1" });
+      await transform(options, "process all");
+      const oldTargetId = categoryTargetId("Cat1")!;
+
+      await editSource("replace Cat1", (txn) => {
+        txn.deleteDefinitionElements([categoryId]);
+        SpatialCategory.insert(txn, IModel.dictionaryId, "Cat1", {});
+      });
+      await editSource("insert New Subject", (txn) =>
+        insertSubjectWithId(txn, categoryId, "New Subject")
+      );
+
+      await transform(
+        { ...options, argsForProcessChanges: {} },
+        "process changes"
+      );
+
+      expect(categoryTargetId("Cat1")).to.equal(oldTargetId);
+      expect(subjectTargetId("New Subject")).to.not.be.undefined;
+      expect(await provenanceOwnersOf(categoryId)).to.not.include(oldTargetId);
+
+      await editSource("update New Subject", (txn) => {
+        const props =
+          sourceDb.elements.getElementProps<SubjectProps>(categoryId);
+        props.description = "updated";
+        txn.updateElement(props);
+      });
+      await transform(
+        { ...options, argsForProcessChanges: {} },
+        "process changes again"
+      );
+      expect(
+        targetDb.elements.getElement<Subject>(subjectTargetId("New Subject")!)
+          .description
+      ).to.equal("updated");
+      expect(targetDb.elements.getElement(oldTargetId).classFullName).to.equal(
+        SpatialCategory.classFullName
+      );
+    });
 
     it(`replaces the target element when an element of the same class with another federation guid reuses the ID (${provenanceKind} provenance)`, async () => {
       const { modelId, categoryId, elementId } = withEditTxn(
