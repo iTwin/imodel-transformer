@@ -99,9 +99,13 @@ describe("IModelImporter", () => {
         "one other aspect should have been inserted"
       ).to.equal(1);
 
+      const unchangedProps = (aspect: ElementAspect): ElementAspectProps => {
+        const { id: _id, ...props } = aspect.toJSON();
+        return props;
+      };
       const result = await importer.importElementMultiAspects([
-        makeAspectProps(otherAspectClassFullName),
-        makeAspectProps(aspectClassFullName),
+        unchangedProps(currentOtherAspects[0]),
+        unchangedProps(currentAspects[0]),
       ]);
       editTxn.saveChanges();
       expect(
@@ -283,7 +287,8 @@ describe("IModelImporter", () => {
       );
       expect(getAspects).toHaveBeenCalled();
       getAspects.mockRestore();
-      expect(secondMultiId).to.equal(firstMultiId);
+      // The changed multi-aspect has no identity, so it's replaced.
+      expect(secondMultiId).not.to.equal(firstMultiId);
       expect(secondUniqueId).to.equal(firstUniqueId);
 
       await cleanup.deleteUnretained();
@@ -418,13 +423,13 @@ describe("IModelImporter", () => {
       ]);
       editTxn.end();
 
-      // The import matched the direct aspect instead of adding a second one.
-      expect(importedId).to.equal(directId);
+      // The import replaced the direct aspect instead of adding a second one.
+      expect(importedId).not.to.equal(directId);
       expect(
         targetDb.elements
           .getAspects(elementId, multi)
           .map((aspect) => `${aspect.id}=${aspect.asAny.value}`)
-      ).to.deep.equal([`${directId}=imported`]);
+      ).to.deep.equal([`${importedId}=imported`]);
     } finally {
       targetDb.close();
     }

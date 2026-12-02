@@ -801,8 +801,8 @@ export class IModelImporter {
    * @param aspectPropsArray The ElementMultiAspects to import
    * @param filterFunc Optional filter func that is used to exclude target ElementMultiAspects that were added during iModel transformation from the update detection logic.
    * @note For insert vs. update reasons, it is important to process all ElementMultiAspects owned by an Element at once since we don't have aspect-specific provenance.
-   * @note Aspects are grouped by `classFullName` and matched only against existing target aspects of exactly that class. A props with the same property values as a target aspect reuses it unchanged. The remaining props and target aspects are paired, ExternalSourceAspects by kind, scope, and identifier and then the rest in order, and each pair is updated. Leftover target aspects of those classes are deleted, and leftover props are inserted. Target aspects of other classes, including derived classes, are not changed.
-   * Unchanged aspects are matched by value rather than by position, and all deletes happen before any update or insert, so removing or inserting an aspect doesn't move another aspect's value into a target aspect, which a unique index on the aspect class would reject.
+   * @note Aspects are grouped by `classFullName` and matched only against existing target aspects of exactly that class. A props with the same property values as a target aspect reuses it unchanged. An ExternalSourceAspect props with the same kind, scope, and identifier as a remaining target aspect updates it in place. Other changed props have no identity to pair them by, so they are inserted and the remaining target aspects of those classes are deleted. Target aspects of other classes, including derived classes, are not changed.
+   * All deletes happen before any update or insert, and a changed aspect is never paired with an arbitrary target aspect, so removing, adding, or changing an aspect doesn't move another aspect's value into a target aspect, which a unique index on the aspect class would reject.
    * @returns the array of ids of the resulting ElementMultiAspects, in the same order of the aspectPropsArray parameter
    */
   public async importElementMultiAspects(
@@ -895,7 +895,10 @@ export class IModelImporter {
             externalSourceAspectKey(current as ExternalSourceAspect) ===
             externalSourceAspectKey(proposed.props as ExternalSourceAspectProps)
         );
-      inserts.push(...pairFirst(unpaired, () => true));
+      // Without a known identity, pairing a changed aspect with an arbitrary
+      // target aspect could move another aspect's values into it, which a
+      // unique index on the class would reject, so it's replaced instead.
+      inserts.push(...unpaired);
       currentAspects.forEach((aspect, index) => {
         if (!matched[index]) deletes.push(aspect);
       });

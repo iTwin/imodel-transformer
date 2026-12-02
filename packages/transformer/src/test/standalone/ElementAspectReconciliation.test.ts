@@ -329,17 +329,17 @@ describe("ElementAspect reconciliation", () => {
     // Only owners written during the batch are read from the target afterward.
     expect(reads.stop().owners).not.to.include(first.targetOwners[2]);
     expectTargetMatchesSource(second.targetOwners);
-    // Updates: o0-unique and o0-a2, which pairs with its old target aspect.
-    // o1's remaining MultiA aspects are unchanged and keep their IDs. Deletes:
-    // o0-b1, o1-unique, and o1-a1.
-    expectAspectWrites(second.importer, 1, 2, 3);
+    // Inserts: o0-a3 and o0-a2-changed, which replaces its old target aspect.
+    // Update: o0-unique. o1's remaining MultiA aspects are unchanged and keep
+    // their IDs. Deletes: the old o0-a2, o0-b1, o1-unique, and o1-a1.
+    expectAspectWrites(second.importer, 2, 1, 4);
 
     const after = second.targetOwners.map((id) => readAspects(targetDb, id));
     const afterId = (owner: number, value: string) =>
       after[owner].find((aspect) => aspect.value === value)?.id;
     expect(afterId(0, "o0-unique-changed")).to.equal(targetId(0, "o0-unique"));
     expect(afterId(0, "o0-a1")).to.equal(targetId(0, "o0-a1"));
-    expect(afterId(0, "o0-a2-changed")).to.equal(targetId(0, "o0-a2"));
+    expect(after[0].map(({ id }) => id)).not.to.include(targetId(0, "o0-a2"));
     expect(afterId(1, "o1-a2")).to.equal(targetId(1, "o1-a2"));
     expect(afterId(1, "o1-a3")).to.equal(targetId(1, "o1-a3"));
     expect(after[1].map(({ id }) => id)).not.to.include(targetId(1, "o1-a1"));
@@ -388,6 +388,15 @@ describe("ElementAspect reconciliation", () => {
         value,
         note: "first",
       } as ElementAspectProps);
+    const updateKeyed = (
+      txn: EditTxn,
+      id: Id64String,
+      changes: { value?: string; note?: string }
+    ) =>
+      txn.updateAspect({
+        ...sourceDb.elements.getAspect(id).toJSON(),
+        ...changes,
+      });
     const readKeyed = (db: IModelDb, ownerId: Id64String) =>
       db.elements
         .getAspects(ownerId, keyed)
@@ -425,15 +434,15 @@ describe("ElementAspect reconciliation", () => {
       expect(idOf(after, "k3")).to.equal(idOf(before, "k3"));
     });
 
-    it("updates a replaced aspect in place while others keep their values", async () => {
+    it("replaces a replaced aspect while others keep their IDs", async () => {
       await transformKeyed();
       withEditTxn(sourceDb, "replace first keyed aspect", (txn) => {
         txn.deleteAspect(keyedIds.k1);
         insertKeyed(txn, "k4");
       });
       const { importer, before, after, idOf } = await transformKeyed();
-      expectAspectWrites(importer, 0, 1, 0);
-      expect(idOf(after, "k4")).to.equal(idOf(before, "k1"));
+      expectAspectWrites(importer, 1, 0, 1);
+      expect(after.map(({ id }) => id)).not.to.include(idOf(before, "k1"));
       expect(idOf(after, "k2")).to.equal(idOf(before, "k2"));
       expect(idOf(after, "k3")).to.equal(idOf(before, "k3"));
     });
@@ -442,15 +451,50 @@ describe("ElementAspect reconciliation", () => {
       await transformKeyed();
       withEditTxn(sourceDb, "remove and change keyed aspects", (txn) => {
         txn.deleteAspect(keyedIds.k1);
-        txn.updateAspect({
-          ...sourceDb.elements.getAspect(keyedIds.k2).toJSON(),
-          note: "second",
-        } as ElementAspectProps);
+        updateKeyed(txn, keyedIds.k2, { note: "second" });
       });
       const { importer, before, after, idOf } = await transformKeyed();
-      // The changed k2 is paired with the old k1 aspect. Deleting the old k2
-      // aspect first frees its value for that update.
-      expectAspectWrites(importer, 0, 1, 1);
+      // The changed k2 replaces its old target aspect, whose deletion frees
+      // the unique value before the insert.
+      expectAspectWrites(importer, 1, 0, 2);
+      expect(idOf(after, "k3")).to.equal(idOf(before, "k3"));
+    });
+
+    it("deletes the first aspect and changes both remaining aspects", async () => {
+      await transformKeyed();
+      withEditTxn(sourceDb, "delete first and change the rest", (txn) => {
+        txn.deleteAspect(keyedIds.k1);
+        updateKeyed(txn, keyedIds.k2, { note: "second" });
+        updateKeyed(txn, keyedIds.k3, { note: "second" });
+      });
+      const { importer } = await transformKeyed();
+      expectAspectWrites(importer, 2, 0, 3);
+    });
+
+    it("deletes a middle aspect and changes the aspects after it", async () => {
+      const k4 = withEditTxn(sourceDb, "insert k4", (txn) =>
+        insertKeyed(txn, "k4")
+      );
+      await transformKeyed();
+      withEditTxn(sourceDb, "delete k2 and change k3 and k4", (txn) => {
+        txn.deleteAspect(keyedIds.k2);
+        updateKeyed(txn, keyedIds.k3, { note: "second" });
+        updateKeyed(txn, k4, { note: "second" });
+      });
+      const { importer, before, after, idOf } = await transformKeyed();
+      expectAspectWrites(importer, 2, 0, 3);
+      expect(idOf(after, "k1")).to.equal(idOf(before, "k1"));
+    });
+
+    it("swaps the unique values of two aspects and changes both", async () => {
+      await transformKeyed();
+      withEditTxn(sourceDb, "swap k1 and k2", (txn) => {
+        updateKeyed(txn, keyedIds.k2, { value: "tmp" });
+        updateKeyed(txn, keyedIds.k1, { value: "k2", note: "second" });
+        updateKeyed(txn, keyedIds.k2, { value: "k1", note: "second" });
+      });
+      const { importer, before, after, idOf } = await transformKeyed();
+      expectAspectWrites(importer, 2, 0, 2);
       expect(idOf(after, "k3")).to.equal(idOf(before, "k3"));
     });
 
@@ -604,7 +648,7 @@ describe("ElementAspect reconciliation", () => {
     }
   );
 
-  it("keeps target-only property values and updates their aspects on each rerun", async () => {
+  it("replaces a multi-aspect with a target-only property value once", async () => {
     const first = await transform();
     // A target schema upgrade adds a property that the source doesn't have.
     const multiAClass = `<ECEntityClass typeName="MultiA">
@@ -631,15 +675,18 @@ describe("ElementAspect reconciliation", () => {
         extra: "target-only",
       } as ElementAspectProps)
     );
-    // The change check sees the target-only value as a difference, but the
-    // update does not clear it, so every rerun updates the aspect again.
-    for (let run = 0; run < 2; run++) {
-      const rerun = await transform();
-      expectAspectWrites(rerun.importer, 0, 1, 0);
-      expect(targetDb.elements.getAspect(aspect.id).asAny.extra).to.equal(
-        "target-only"
-      );
-    }
+    // The change check sees the target-only value as a difference. The aspect
+    // has no identity to pair it by, so it's replaced, which drops the value.
+    const replaced = await transform();
+    expectAspectWrites(replaced.importer, 1, 0, 1);
+    const aspects = targetDb.elements.getAspects(first.targetOwners[1], multiA);
+    expect(aspects.map(({ id }) => id)).not.to.include(aspect.id);
+    expect(aspects.map(({ asAny }) => asAny.extra)).not.to.include(
+      "target-only"
+    );
+
+    const rerun = await transform();
+    expectAspectWrites(rerun.importer, 0, 0, 0);
   });
 
   it("reuses source ExternalSourceAspects whose scope maps to the target scope", async () => {
@@ -888,7 +935,7 @@ describe("ElementAspect reconciliation", () => {
         } as ExternalSourceAspectProps)
       );
       const second = await transform(undefined, options);
-      expectAspectWrites(second.importer, 0, 1, 0);
+      expectAspectWrites(second.importer, 1, 0, 1);
       expect(scopeAspects(second.targetOwners[0])).to.deep.equal([
         { scope: IModel.rootSubjectId, identifier: "New identifier" },
       ]);
