@@ -1,0 +1,7 @@
+{
+  "type": "none",
+  "comment": "Develop and test against the iTwin.js 5.16 release candidate.",
+  "packageName": "@itwin/imodel-transformer",
+  "email": "44824788+DanRod1999@users.noreply.github.com",
+  "dependentChangeType": "none"
+}
