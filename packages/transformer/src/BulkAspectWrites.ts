@@ -210,6 +210,7 @@ export class ElementAspectWriteQueue {
   private _deletes: QueuedDelete[] = [];
   private _updates: QueuedUpdate[] = [];
   private _inserts: QueuedInsert[] = [];
+  private _insertsByKey = new Map<string, QueuedInsert>();
 
   public constructor(private readonly _editTxn: EditTxn) {}
 
@@ -227,12 +228,25 @@ export class ElementAspectWriteQueue {
     return this._inserts.map((i) => i.props);
   }
 
+  /** Queues an insert. When `key` matches a pending insert, `props` are merged into that insert instead,
+   * matching the per-aspect path, where a later lookup finds the inserted row and updates it.
+   */
   public enqueueInsert(
     props: ElementAspectProps,
     track: boolean,
-    onInserted?: (id: Id64String) => void
+    onInserted?: (id: Id64String) => void,
+    key?: string
   ): void {
-    this._inserts.push({ props, track, onInserted });
+    if (key !== undefined) {
+      const pending = this._insertsByKey.get(key);
+      if (pending !== undefined) {
+        Object.assign(pending.props, props);
+        return;
+      }
+    }
+    const insert: QueuedInsert = { props, track, onInserted };
+    this._inserts.push(insert);
+    if (key !== undefined) this._insertsByKey.set(key, insert);
   }
 
   public enqueueUpdate(props: ElementAspectProps, track: boolean): void {
@@ -294,5 +308,6 @@ export class ElementAspectWriteQueue {
     this._deletes = [];
     this._updates = [];
     this._inserts = [];
+    this._insertsByKey.clear();
   }
 }

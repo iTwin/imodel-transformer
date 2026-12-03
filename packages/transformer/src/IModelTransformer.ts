@@ -1563,8 +1563,13 @@ export class IModelTransformer extends IModelExportHandler {
             aspectProps
           );
         if (foundEsaProps === undefined) {
+          // An element can be imported twice before a flush; the key keeps its provenance to one row.
           if (this.shouldQueueAspectWrite(provenanceEditTxn))
-            this.importer.queueUntrackedElementAspectInsert(aspectProps);
+            this.importer.queueUntrackedElementAspectInsert(
+              aspectProps,
+              undefined,
+              `${aspectProps.element.id}|${aspectProps.scope?.id}|${aspectProps.identifier}|${aspectProps.kind}`
+            );
           else
             aspectProps.id = timeAspectWrite("insert", 1, () =>
               provenanceEditTxn.insertAspect(aspectProps)

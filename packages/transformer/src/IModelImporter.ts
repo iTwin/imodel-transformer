@@ -995,13 +995,15 @@ export class IModelImporter {
   }
 
   /** Queues an ElementAspect insert that the importer does not log or count toward progress, such as transformer provenance.
+   * A later insert with the same `key` before the next flush is merged into this one instead of adding a row.
    * @internal Batch-mode prototype.
    */
   public queueUntrackedElementAspectInsert(
     aspectProps: ElementAspectProps,
-    onId?: (id: Id64String) => void
+    onId?: (id: Id64String) => void,
+    key?: string
   ): void {
-    this._aspectWriteQueue.enqueueInsert(aspectProps, false, onId);
+    this._aspectWriteQueue.enqueueInsert(aspectProps, false, onId, key);
   }
 
   /** Queues an ElementAspect update that the importer does not log or count toward progress, such as transformer provenance.

@@ -401,6 +401,63 @@ describe("Bulk ElementAspect writes (prototype)", () => {
     }
   });
 
+  it("merges queued inserts that share a key", () => {
+    const db = createDb("QueuedKeyedInsert");
+    try {
+      const editTxn = new EditTxn(db, "keyed insert");
+      editTxn.start();
+      const importer = new IModelImporter(editTxn, {
+        bulkAspectWrites: "batch",
+      });
+      const esa = (identifier: string, version: string) => ({
+        classFullName: "BisCore:ExternalSourceAspect",
+        element: { id: IModel.rootSubjectId },
+        scope: { id: IModel.rootSubjectId },
+        kind: "Element",
+        identifier,
+        version,
+      });
+      importer.queueUntrackedElementAspectInsert(
+        esa("0x1", "1"),
+        undefined,
+        "a"
+      );
+      importer.queueUntrackedElementAspectInsert(
+        esa("0x1", "2"),
+        undefined,
+        "a"
+      );
+      importer.queueUntrackedElementAspectInsert(
+        esa("0x2", "1"),
+        undefined,
+        "b"
+      );
+      importer.flushElementAspectWritesSync();
+      const versions = db.elements
+        .getAspects(IModel.rootSubjectId, "BisCore:ExternalSourceAspect")
+        .map((a) => `${a.asAny.identifier}@${a.asAny.version}`)
+        .sort();
+      expect(versions).to.deep.equal(["0x1@2", "0x2@1"]);
+
+      // A flush forgets the keys, so a later insert with the same key adds a row.
+      importer.queueUntrackedElementAspectInsert(
+        esa("0x1", "3"),
+        undefined,
+        "a"
+      );
+      importer.flushElementAspectWritesSync();
+      expect(
+        db.elements.getAspects(
+          IModel.rootSubjectId,
+          "BisCore:ExternalSourceAspect"
+        ).length
+      ).to.equal(3);
+      editTxn.end("abandon");
+    } finally {
+      db.close();
+    }
+  });
+
   it("discards queued writes", () => {
     const db = createDb("QueuedDiscard");
     try {

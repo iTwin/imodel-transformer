@@ -335,7 +335,7 @@ export class IModelImporter {
     // @internal
     queueElementUniqueAspect(aspectProps: ElementAspectProps, onId: (id: Id64String) => void): void;
     // @internal
-    queueUntrackedElementAspectInsert(aspectProps: ElementAspectProps, onId?: (id: Id64String) => void): void;
+    queueUntrackedElementAspectInsert(aspectProps: ElementAspectProps, onId?: (id: Id64String) => void, key?: string): void;
     // @internal
     queueUntrackedElementAspectUpdate(aspectProps: ElementAspectProps): void;
     // @internal
