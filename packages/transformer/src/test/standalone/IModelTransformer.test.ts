@@ -123,6 +123,7 @@ import {
 } from "../../IModelTransformer.js";
 import { TransformerLoggerCategory } from "../../TransformerLoggerCategory.js";
 import { IModelTransformerError } from "../../IModelTransformerError.js";
+import { initializeBranchProvenance } from "../../BranchProvenanceInitializer.js";
 import {
   AspectTrackingImporter,
   AspectTrackingTransformer,
@@ -472,16 +473,14 @@ describe("IModelTransformer", () => {
     );
     assert.equal(0, await count(branchDb, ExternalSourceAspect.classFullName));
 
-    // Ensure that master to branch synchronization did not add any new Elements or Relationships, but did add ExternalSourceAspects
+    // Ensure that branch initialization did not add any new Elements or Relationships, but did add ExternalSourceAspects
+    await initializeBranchProvenance({
+      master: masterDb,
+      branch: branchDb,
+      targetScopeElementId: IModel.rootSubjectId,
+    });
     const masterToBranchEditTxn = new EditTxn(branchDb, "IModelTransformer");
     masterToBranchEditTxn.start();
-    const masterToBranchTransformer = new IModelTransformer(
-      { source: masterDb, target: masterToBranchEditTxn },
-      { wasSourceIModelCopiedToTarget: true }
-    ); // Note use of `wasSourceIModelCopiedToTarget` flag
-    await masterToBranchTransformer.process();
-    masterToBranchTransformer.dispose();
-    masterToBranchEditTxn.saveChanges();
     assert.equal(
       numMasterElements,
       await count(branchDb, Element.classFullName)
@@ -490,7 +489,13 @@ describe("IModelTransformer", () => {
       numMasterRelationships,
       await count(branchDb, ElementRefersToElements.classFullName)
     );
-    assert.equal(await count(branchDb, ExternalSourceAspect.classFullName), 1); // provenance aspect added for target scope element
+    const scopeAspectReader = branchDb.createQueryReader(
+      `SELECT COUNT(*) FROM ${ExternalSourceAspect.classFullName} WHERE Kind=:kind`,
+      new QueryBinder().bindString("kind", ExternalSourceAspect.Kind.Scope),
+      { usePrimaryConn: true }
+    );
+    assert.isTrue(await scopeAspectReader.step());
+    assert.equal(scopeAspectReader.current[0], 1); // provenance aspect added for target scope element
 
     // Confirm that provenance (captured in ExternalSourceAspects) was set correctly
     const sql = `SELECT aspect.Identifier,aspect.Element.Id FROM ${ExternalSourceAspect.classFullName} aspect WHERE aspect.Kind=:kind`;
@@ -522,7 +527,7 @@ describe("IModelTransformer", () => {
     branchToMasterEditTxn.start();
     const branchToMasterTransformer = new IModelTransformer(
       { source: branchDb, target: branchToMasterEditTxn },
-      { noProvenance: true }
+      { enableProvenance: false }
     );
     await branchToMasterTransformer.process();
     branchToMasterTransformer.dispose();
@@ -1667,7 +1672,7 @@ describe("IModelTransformer", () => {
     try {
       const transformer = new IModelTransformer(
         { source: sourceDb, target: editTxn },
-        { includeSourceProvenance: true, noProvenance: true }
+        { includeSourceProvenance: true, enableProvenance: false }
       );
       await transformer.processElement(sourceElementId);
       const targetElementId =
@@ -2009,7 +2014,7 @@ describe("IModelTransformer", () => {
     try {
       const transformer = new IModelTransformer(
         { source: sourceDb, target: editTxn },
-        { includeSourceProvenance: true, noProvenance: true }
+        { includeSourceProvenance: true, enableProvenance: false }
       );
       transformer.context.remapElement(ids.selected, targetIds.selected);
       transformer.context.remapElement(ids.unrelated, targetIds.unrelated);
@@ -2085,7 +2090,7 @@ describe("IModelTransformer", () => {
     try {
       const transformer = new FilteringTransformer(
         { source: exporter, target: editTxn },
-        { includeSourceProvenance: true, noProvenance: true }
+        { includeSourceProvenance: true, enableProvenance: false }
       );
       transformer.context.remapElement(
         sourceElementId,
@@ -2190,7 +2195,7 @@ describe("IModelTransformer", () => {
     try {
       const transformer = new RejectingAspectTransformer(
         { source: exporter, target: editTxn },
-        { includeSourceProvenance: true, noProvenance: true }
+        { includeSourceProvenance: true, enableProvenance: false }
       );
       transformer.context.remapElement(
         sourceIds.elementId,
@@ -3586,7 +3591,7 @@ describe("IModelTransformer", () => {
     targetDb.close();
   });
 
-  it("reference deletion is considered invalid when danglingReferencesBehavior='reject' and that is the default", async () => {
+  it("reference deletion is considered invalid when danglingReferencesBehavior='reject' and ignored by default", async () => {
     const sourceDbPath = IModelTransformerTestUtils.prepareOutputFile(
       "IModelTransformer",
       "DanglingReferenceSource.bim"
@@ -3607,17 +3612,6 @@ describe("IModelTransformer", () => {
     const targetDbForRejectedPath = targetDbForRejected.pathName;
     targetDbForRejected.close();
 
-    const defaultTransformer = new ShiftedIdsEmptyTargetTransformer(
-      sourceDb,
-      () => StandaloneDb.openFile(targetDbForRejectedPath)
-    );
-    await expectTransformerError(
-      defaultTransformer.process(),
-      IModelTransformerError.DanglingReference,
-      /Found a reference to an element "[^"]*" that doesn't exist/
-    );
-    defaultTransformer.targetDb.close();
-
     const rejectDanglingReferencesTransformer =
       new ShiftedIdsEmptyTargetTransformer(
         sourceDb,
@@ -3629,7 +3623,7 @@ describe("IModelTransformer", () => {
       IModelTransformerError.DanglingReference,
       /Found a reference to an element "[^"]*" that doesn't exist/
     );
-    defaultTransformer.targetDb.close();
+    rejectDanglingReferencesTransformer.targetDb.close();
 
     const runTransform = async (
       opts: Pick<IModelTransformOptions, "danglingReferencesBehavior">
@@ -3637,7 +3631,7 @@ describe("IModelTransformer", () => {
       const thisTransformTargetPath =
         IModelTransformerTestUtils.prepareOutputFile(
           "IModelTransformer",
-          `DanglingReferenceTarget-${opts.danglingReferencesBehavior}.bim`
+          `DanglingReferenceTarget-${opts.danglingReferencesBehavior ?? "default"}.bim`
         );
       const createTargetDb = () =>
         StandaloneDb.createEmpty(thisTransformTargetPath, {
@@ -3680,17 +3674,20 @@ describe("IModelTransformer", () => {
       return { displayStyleInTarget, physObjsInTarget };
     };
 
-    const ignoreResult = await runTransform({
-      danglingReferencesBehavior: "ignore",
-    });
+    for (const opts of [
+      {},
+      { danglingReferencesBehavior: "ignore" as const },
+    ]) {
+      const ignoreResult = await runTransform(opts);
 
-    expect([
-      ...ignoreResult.displayStyleInTarget.settings.excludedElementIds,
-    ]).to.deep.equal(
-      ignoreResult.physObjsInTarget
-        .filter(({ id }) => Id64.isValidId64(id))
-        .map(({ id }) => id)
-    );
+      expect([
+        ...ignoreResult.displayStyleInTarget.settings.excludedElementIds,
+      ]).to.deep.equal(
+        ignoreResult.physObjsInTarget
+          .filter(({ id }) => Id64.isValidId64(id))
+          .map(({ id }) => id)
+      );
+    }
 
     sourceDb.close();
     targetDbForRejected.close();
@@ -3790,7 +3787,7 @@ describe("IModelTransformer", () => {
       { source: sourceDb, target: targetTxn },
       {
         includeSourceProvenance: true,
-        noProvenance: true, // don't add transformer provenance aspects, makes querying for aspects later simpler
+        enableProvenance: false, // don't add transformer provenance aspects, makes querying for aspects later simpler
       }
     );
 
@@ -5460,7 +5457,9 @@ describe("IModelTransformer", () => {
     });
   });
 
-  it("should transform all aspects when schema and aspect class names use SQLite reserved keywords", async () => {
+  it("should export all aspects when schema and aspect class names use SQLite reserved keywords", async (ctx) => {
+    // Before 5.16, the native aspect insert doesn't escape reserved-keyword class names, so the source aspects can't be created.
+    if (Semver.lt(coreBackendPkgJson.version, "5.16.0")) ctx.skip();
     // arrange
     // prepare source
     const sourceDbFile: string = IModelTransformerTestUtils.prepareOutputFile(
@@ -5499,47 +5498,31 @@ describe("IModelTransformer", () => {
       });
     });
 
-    // create target iModel
-    const targetDbFile: string = IModelTransformerTestUtils.prepareOutputFile(
-      "IModelTransformer",
-      "ElementAspectProcessingWithReservedSQLiteKeyword-Target.bim"
-    );
-    const targetDb = StandaloneDb.createEmpty(targetDbFile, {
-      rootSubject: {
-        name: "ElementAspectProcessingWithReservedSQLiteKeyword-Target",
-      },
-    });
-
+    // Core reads aspects by unescaped class name, so the importer can't yet read these aspects from a target that has the class.
+    const exportedCounts = new Map<Id64String, number>();
     const exporter = new IModelExporter(sourceDb);
-    const editTxn = new EditTxn(targetDb, "IModelTransformer");
-    editTxn.start();
-    const transformer = new IModelTransformer(
-      { source: exporter, target: editTxn },
-      {
-        includeSourceProvenance: true,
-      }
+    exporter.registerHandler(
+      new (class extends IModelExportHandler {
+        public override async onExportElementMultiAspects(
+          aspects: ElementMultiAspect[]
+        ): Promise<void> {
+          for (const aspect of aspects) {
+            if (aspect.classFullName !== "SELECT:JOIN") continue;
+            const ownerId = aspect.element.id;
+            exportedCounts.set(ownerId, (exportedCounts.get(ownerId) ?? 0) + 1);
+          }
+        }
+      })()
     );
 
     // act
-    await transformer.process();
-    editTxn.saveChanges();
+    await exporter.exportAll();
 
     // assert
-    const elementIds = targetDb.queryEntityIds({ from: Subject.classFullName });
-    elementIds.forEach((elementId) => {
-      if (elementId === IModel.rootSubjectId) {
-        return;
-      }
-      const targetAspects = targetDb.elements.getAspects(
-        elementId,
-        ExternalSourceAspect.classFullName
-      );
-      const sourceAspects = sourceDb.elements.getAspects(
-        elementId,
-        ExternalSourceAspect.classFullName
-      );
-      expect(targetAspects.length).to.be.equal(sourceAspects.length);
-    });
+    expect(Object.fromEntries(exportedCounts)).to.deep.equal(
+      Object.fromEntries(elements.map((id) => [id, 5]))
+    );
+    sourceDb.close();
   });
 
   it("should remap textures in target iModel", async (ctx) => {
@@ -6322,14 +6305,11 @@ describe("IModelTransformer", () => {
       });
       try {
         // First establish provenance so sync direction can be determined
-        const initEditTxn = createStartedEditTxn(targetDb);
-        const initTransformer = new IModelTransformer(
-          { source: sourceDb, target: initEditTxn },
-          { wasSourceIModelCopiedToTarget: true }
-        );
-        await initTransformer.process();
-        initEditTxn.end("save");
-        initTransformer.dispose();
+        await initializeBranchProvenance({
+          master: sourceDb,
+          branch: targetDb,
+          targetScopeElementId: IModel.rootSubjectId,
+        });
 
         // Now attempt reverse sync without sourceEditTxn
         const editTxn = createStartedEditTxn(sourceDb);

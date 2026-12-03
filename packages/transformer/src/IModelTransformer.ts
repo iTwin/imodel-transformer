@@ -102,6 +102,7 @@ import type { IModelTransformContext } from "./IModelTransformContext.js";
 import { rangesFromRangeAndSkipped } from "./Algo.js";
 import { SyncTypeResolver } from "./SyncTypeResolver.js";
 import { ProvenanceManager } from "./ProvenanceManager.js";
+import { DeletionTargetResolver } from "./DeletionTargetLookups.js";
 import {
   NewerVersionSchemaImportStrategy,
   ProcessSchemasOptions,
@@ -142,26 +143,19 @@ export interface IModelTransformOptions {
    */
   targetScopeElementId?: Id64String;
 
-  /** Set to `true` if IModelTransformer should not record its provenance.
+  /** Whether IModelTransformer records its provenance in the target.
    * Provenance tracks a target element back to its corresponding source element and is essential for [[IModelTransformer.process]] to work properly when [[IModelTransformOptions.argsForProcessChanges]] are provided.
-   * Turning off IModelTransformer provenance is really only relevant for producing snapshots or another one time transformations.
+   * Set to `false` only for snapshots or other one-time transformations.
    * @note See the [[includeSourceProvenance]] option for determining whether existing source provenance is cloned into the target.
-   * @note The default is `false` which means that new IModelTransformer provenance will be recorded.
+   * @default true
    */
-  noProvenance?: boolean;
+  enableProvenance?: boolean;
 
   /** Set to `true` to clone existing source provenance into the target.
-   * @note See the [[noProvenance]] option for determining whether new IModelTransformer provenance is recorded.
+   * @note See the [[enableProvenance]] option for determining whether new IModelTransformer provenance is recorded.
    * @note The default is `false` which means that existing provenance in the source will not be carried into the target.
    */
   includeSourceProvenance?: boolean;
-
-  /** Flag that indicates that the target iModel was created by copying the source iModel.
-   * This is common when the target iModel is intended to be a *branch* of the source iModel.
-   * This *hint* is essential to properly initialize the source to target element mapping and to cause provenance to be recorded for future synchronizations.
-   * @note This *hint* is typically only set for the first synchronization after the iModel was copied since every other synchronization can utilize the provenance.
-   */
-  wasSourceIModelCopiedToTarget?: boolean;
 
   /** Flag that indicates whether or not the transformation process needs to consider the source geometry before cloning/transforming.
    * For standard cases, it is not required to load the source GeometryStream in JavaScript since the cloning happens in native code.
@@ -203,7 +197,7 @@ export interface IModelTransformOptions {
    * @note "ignore" passes the issue down to consuming applications, iModels that have invalid element references
    *       like this can cause errors, and you should consider adding custom logic in your transformer to remove the
    *       reference depending on your use case.
-   * @default "reject"
+   * @default "ignore"
    * @beta
    */
   danglingReferencesBehavior?: "reject" | "ignore";
@@ -451,15 +445,11 @@ export class IModelTransformer extends IModelExportHandler {
   /** the options that were used to initialize this transformer */
   private readonly _options: MarkRequired<
     IModelTransformOptions,
-    "targetScopeElementId" | "danglingReferencesBehavior"
+    "targetScopeElementId" | "danglingReferencesBehavior" | "enableProvenance"
   >;
   private _changesetRanges: [number, number][] | undefined = undefined;
-
-  /**
-   * Set if the transformer is being used to perform the provenance initialization step of a fork initialization.
-   * In general don't use the transformer for that, prefer [[BranchProvenanceInitializer.initializeBranchProvenance]]
-   */
-  private _isProvenanceInitTransform?: boolean;
+  /** Whether [[_changesetRanges]] leaves out changesets to skip that fall within the synchronization range. */
+  private _changesetRangesOmitSkipped = false;
 
   /** The element classes that are considered to define provenance in the iModel */
   public static get provenanceElementClasses(): (typeof Entity)[] {
@@ -490,7 +480,8 @@ export class IModelTransformer extends IModelExportHandler {
       targetScopeElementId:
         options?.targetScopeElementId ?? IModel.rootSubjectId,
       danglingReferencesBehavior:
-        options?.danglingReferencesBehavior ?? "reject",
+        options?.danglingReferencesBehavior ?? "ignore",
+      enableProvenance: options?.enableProvenance ?? true,
       branchRelationshipDataBehavior:
         options?.branchRelationshipDataBehavior ?? "reject",
       skipPropagateChangesToRootElements:
@@ -504,10 +495,6 @@ export class IModelTransformer extends IModelExportHandler {
         "Authorization client is not set in IModelHost. If the transformer needs an accessToken, then it will fail."
       );
     }
-    this._isProvenanceInitTransform = this._options
-      .wasSourceIModelCopiedToTarget
-      ? true
-      : undefined;
     // initialize exporter and sourceDb
     if (source instanceof IModelDb) {
       this.exporter = new IModelExporter(source);
@@ -566,7 +553,6 @@ export class IModelTransformer extends IModelExportHandler {
       this.sourceDb,
       this.targetDb,
       this._options.targetScopeElementId,
-      !!this._isProvenanceInitTransform,
       !!this._options.argsForProcessChanges
     );
     this._provenanceManager = new ProvenanceManager(
@@ -672,7 +658,7 @@ export class IModelTransformer extends IModelExportHandler {
     );
     Logger.logInfo(
       loggerCategory,
-      `this._noProvenance=${this._options.noProvenance}`
+      `this._enableProvenance=${this._options.enableProvenance}`
     );
     Logger.logInfo(
       loggerCategory,
@@ -681,10 +667,6 @@ export class IModelTransformer extends IModelExportHandler {
     Logger.logInfo(
       loggerCategory,
       `this._cloneUsingBinaryGeometry=${this._options.cloneUsingBinaryGeometry}`
-    );
-    Logger.logInfo(
-      loggerCategory,
-      `this._wasSourceIModelCopiedToTarget=${this._options.wasSourceIModelCopiedToTarget}`
     );
     Logger.logInfo(
       TransformerLoggerCategory.IModelImporter,
@@ -1462,16 +1444,8 @@ export class IModelTransformer extends IModelExportHandler {
   public override async onExportElement(sourceElement: Element): Promise<void> {
     await this.preExportElement(sourceElement);
     this.markSourceEntityExists(sourceElement);
-    let targetElementId: Id64String = Id64.invalid;
-    let targetElementProps: ElementProps;
-    if (this._options.wasSourceIModelCopiedToTarget) {
-      targetElementId = sourceElement.id;
-      targetElementProps =
-        this.targetDb.elements.getElementProps(targetElementId);
-    } else {
-      targetElementId = this.context.findTargetElementId(sourceElement.id);
-      targetElementProps = await this.onTransformElement(sourceElement);
-    }
+    let targetElementId = this.context.findTargetElementId(sourceElement.id);
+    const targetElementProps = await this.onTransformElement(sourceElement);
 
     // if an existing remapping was not yet found, check by FederationGuid and then by Code
     if (!Id64.isValid(targetElementId))
@@ -1532,9 +1506,7 @@ export class IModelTransformer extends IModelExportHandler {
       }
     }
 
-    if (!this._options.wasSourceIModelCopiedToTarget) {
-      await this.importer.importElement(targetElementProps); // don't need to import if iModel was copied
-    }
+    await this.importer.importElement(targetElementProps);
 
     if (targetElementProps.id === undefined) {
       throw new Error(
@@ -1562,7 +1534,7 @@ export class IModelTransformer extends IModelExportHandler {
     const provenanceDb = await this.getProvenanceDb();
     const provenanceEditTxn =
       await this._provenanceManager.getProvenanceEditTxn();
-    if (!this._options.noProvenance) {
+    if (this._options.enableProvenance) {
       const provenance:
         string | MarkRequired<ExternalSourceAspectProps, "id"> | undefined =
         this._options.forceExternalSourceAspectProvenance ||
@@ -1827,9 +1799,7 @@ export class IModelTransformer extends IModelExportHandler {
   private async finalizeTransformation() {
     this.importer.finalize();
     this._cloneContext.existenceCache.clear();
-    await this.updateSynchronizationVersion({
-      initializeReverseSyncVersion: this._isProvenanceInitTransform,
-    });
+    await this.updateSynchronizationVersion();
 
     // TODO: ignore if we remove change cache usage
     if (!this._options.noDetachChangeCache) {
@@ -1902,7 +1872,7 @@ export class IModelTransformer extends IModelExportHandler {
         this._reimportedTargetRelationshipIds.add(targetRelationshipInstanceId);
       }
 
-      if (this._options.noProvenance) continue;
+      if (!this._options.enableProvenance) continue;
       const needsEsaProvenance =
         this._options.forceExternalSourceAspectProvenance ||
         !this.relationshipEndpointsHaveFedGuids(
@@ -2395,6 +2365,17 @@ export class IModelTransformer extends IModelExportHandler {
         this.context.remapElement(sourceElementId, targetElementId);
       }
     );
+    // IDs of source elements that were inserted into the source iModel by the source changesets this run reads
+    // (the changesets since the last synchronization, excluding skipped ones). Used when resolving element deletes to tell
+    // whether a recreated element's insert is among those changesets. Copied now because addCustomChanges can remove
+    // entries from insertIds. Left undefined, which disables that check, when the changesets delete no elements or no
+    // changesets in the range are skipped: an element is recreated after its delete, so without skipped changesets
+    // the recreation's insert is always among the changesets this run reads.
+    const processedSourceElementInserts =
+      this._changesetRangesOmitSkipped &&
+      this._deletionBatches?.some((batch) => batch.elements.length > 0)
+        ? new Set(this.exporter.sourceDbChanges?.element.insertIds)
+        : undefined;
     if (this.exporter.sourceDbChanges)
       await this.addCustomChanges(this.exporter.sourceDbChanges);
 
@@ -2439,6 +2420,8 @@ export class IModelTransformer extends IModelExportHandler {
     this._pendingRelationshipDeleteTargets.clear();
     this._reimportedTargetRelationshipIds.clear();
 
+    const isReverseSync = await this.getIsReverseSynchronization();
+
     for (const batch of deletionBatches) {
       // Deletion records can only resolve targets within their own batch, so these lookups are rebuilt for each batch.
       // They cover elements and scope ESAs deleted in the source, which can no longer be read from it.
@@ -2460,27 +2443,40 @@ export class IModelTransformer extends IModelExportHandler {
             element.ecInstanceId,
             element.federationGuid
           );
+      const resolver = await DeletionTargetResolver.create({
+        sourceDb: this.sourceDb,
+        targetDb: this.targetDb,
+        targetScopeElementId: this.targetScopeElementId,
+        isReverseSync,
+        batch,
+        deletedScopeEsaByElementId,
+        deletedFederationGuidByElementId,
+      });
       for (const relationship of batch.relationships)
         await this.processDeletedRelationship(
           relationship,
-          deletedScopeEsaByElementId,
-          deletedFederationGuidByElementId
+          resolver,
+          isReverseSync
         );
       for (const element of batch.elements)
         await this.processDeletedElement(
           element.ecInstanceId,
           element.federationGuid,
-          deletedScopeEsaByElementId,
+          resolver,
+          isReverseSync,
           alreadyImportedElementInserts,
-          alreadyImportedModelInserts
+          alreadyImportedModelInserts,
+          processedSourceElementInserts
         );
       for (const model of batch.models)
         await this.processDeletedElement(
           model.ecInstanceId,
           undefined,
-          deletedScopeEsaByElementId,
+          resolver,
+          isReverseSync,
           alreadyImportedElementInserts,
-          alreadyImportedModelInserts
+          alreadyImportedModelInserts,
+          processedSourceElementInserts
         );
     }
   }
@@ -2498,82 +2494,27 @@ export class IModelTransformer extends IModelExportHandler {
   ): Promise<void> {}
 
   /**
-   * Finds the target ID of a source element while processing deletions, first through the transformation's
-   * ExternalSourceAspects when the source holds the provenance, then through the federation GUID. The element may be
-   * deleted itself, or be a surviving endpoint of a deleted relationship.
-   * @param sourceId the source element ID.
-   * @param federationGuid the source element's federation GUID, if known.
-   * @param deletedScopeEsaByElementId this transformation scope's deleted ESAs in the same batch, keyed by the ID of the element that owned each one.
-   */
-  private async findTargetElementIdForDeletion(
-    sourceId: Id64String,
-    federationGuid: string | undefined,
-    deletedScopeEsaByElementId: Map<
-      Id64String,
-      ExternalSourceAspectDeletionRecord
-    >
-  ): Promise<Id64String | undefined> {
-    /**
-     * If the deleted source entity is in the provenanceDb, then we can use its ids to query for ESAs.
-     * This is because the ESAs are stored on an element Id thats present in the provenanceDb.
-     */
-    if (this.sourceDb === (await this.getProvenanceDb())) {
-      let identifierValue: string | undefined;
-      // TODO: clarify what happens if there are multiple (e.g. elements were merged)
-      for await (const row of this.sourceDb.createQueryReader(
-        "SELECT esa.Identifier FROM bis.ExternalSourceAspect esa WHERE Scope.Id=:scopeId AND Kind=:kind AND Element.Id=:relatedElementId LIMIT 1",
-        QueryBinder.from([
-          this.targetScopeElementId,
-          ExternalSourceAspect.Kind.Element,
-          sourceId,
-        ]),
-        { usePrimaryConn: true }
-      )) {
-        identifierValue = row.Identifier;
-      }
-      identifierValue =
-        identifierValue ?? deletedScopeEsaByElementId.get(sourceId)?.identifier;
-      // Check for targetId by an esa first
-      if (identifierValue) return identifierValue;
-    }
-
-    // Check for targetId using sourceId's fedguid if we didn't find an esa.
-    if (federationGuid)
-      return this.targetDb.elements.getIdFromFederationGuid(federationGuid);
-    return undefined;
-  }
-
-  /**
    * Helper function for [[prepareSourceChanges]]. Records how to find the target relationship of a deleted source relationship.
    * @param deletion the deleted source relationship.
-   * @param deletedScopeEsaByElementId this transformation scope's deleted ESAs in the same batch, keyed by the ID of the element that owned each one.
-   * @param deletedFederationGuidByElementId federation GUIDs of the elements deleted in the same batch, for endpoints that no longer exist in the source.
+   * @param resolver finds the targets of the endpoints, using lookups read for the whole deletion batch.
+   * @param isReverseSync whether this is a reverse synchronization. Relationship provenance is only queried otherwise.
+   * @note The relationship's own provenance is still queried per relationship. That happens only with ESA relationship
+   * provenance or when an endpoint cannot be resolved, and the query needs the relationship's endpoints in the target.
    */
   private async processDeletedRelationship(
     deletion: RelationshipDeletionRecord,
-    deletedScopeEsaByElementId: Map<
-      Id64String,
-      ExternalSourceAspectDeletionRecord
-    >,
-    deletedFederationGuidByElementId: ReadonlyMap<Id64String, string>
+    resolver: DeletionTargetResolver,
+    isReverseSync: boolean
   ): Promise<void> {
     const { ecInstanceId } = deletion;
     const classFullName = this.sourceDb.getClassNameFromId(deletion.ecClassId);
-    const getEndpointInTarget = async (sourceId: Id64String) =>
-      this.findTargetElementIdForDeletion(
+    const getEndpointInTarget = (sourceId: Id64String) =>
+      resolver.findTargetElementId(
         sourceId,
-        this.sourceDb.elements.tryGetElement(sourceId)?.federationGuid ??
-          deletedFederationGuidByElementId.get(sourceId),
-        deletedScopeEsaByElementId
+        resolver.endpointFederationGuid(sourceId)
       );
-    const sourceIdInTarget = await getEndpointInTarget(
-      deletion.sourceECInstanceId
-    );
-    const targetIdInTarget = await getEndpointInTarget(
-      deletion.targetECInstanceId
-    );
-    const isProvenanceSource =
-      this.sourceDb === (await this._provenanceManager.getProvenanceSourceDb());
+    const sourceIdInTarget = getEndpointInTarget(deletion.sourceECInstanceId);
+    const targetIdInTarget = getEndpointInTarget(deletion.targetECInstanceId);
     const queryRelationshipProvenance = async () =>
       this._provenanceManager.queryProvenanceForRelationship(ecInstanceId, {
         classFullName,
@@ -2583,7 +2524,7 @@ export class IModelTransformer extends IModelExportHandler {
     if (sourceIdInTarget && targetIdInTarget) {
       // relationships with ESA provenance must have their aspect deleted too, even when the target relationship is found by endpoints
       const provenanceAspectId =
-        this._options.forceExternalSourceAspectProvenance && isProvenanceSource
+        this._options.forceExternalSourceAspectProvenance && !isReverseSync
           ? (await queryRelationshipProvenance())?.aspectId
           : undefined;
       this._deletedSourceRelationshipData?.set(ecInstanceId, {
@@ -2595,7 +2536,7 @@ export class IModelTransformer extends IModelExportHandler {
       this._pendingRelationshipDeleteTargets.add(
         relationshipEndpointsKey(sourceIdInTarget, targetIdInTarget)
       );
-    } else if (isProvenanceSource) {
+    } else if (!isReverseSync) {
       const relProvenance = await queryRelationshipProvenance();
       if (relProvenance && relProvenance.relationshipId) {
         this._deletedSourceRelationshipData?.set(ecInstanceId, {
@@ -2614,29 +2555,23 @@ export class IModelTransformer extends IModelExportHandler {
    * Helper function for [[prepareSourceChanges]]. Remaps a deleted source element or model to its target.
    * @param sourceId the deleted source element or model.
    * @param federationGuid the deleted source element's federation GUID, if it had one. Undefined for models.
-   * @param deletedScopeEsaByElementId this transformation scope's deleted ESAs in the same batch, keyed by the ID of the element that owned each one.
+   * @param resolver finds the target, using lookups read for the whole deletion batch.
+   * @param isReverseSync whether this is a reverse synchronization. The context's remap table is only used otherwise.
    * @param alreadyImportedElementInserts used to handle entity recreation and not delete already handled element inserts.
    * @param alreadyImportedModelInserts used to handle entity recreation and not delete already handled model inserts.
+   * @param processedSourceElementInserts IDs of source elements inserted into the source iModel by the source changesets this run reads, before custom changes were added. Undefined when no changesets in the range are skipped, which disables the check for elements recreated in skipped changesets.
    */
   private async processDeletedElement(
     sourceId: Id64String,
     federationGuid: string | undefined,
-    deletedScopeEsaByElementId: Map<
-      Id64String,
-      ExternalSourceAspectDeletionRecord
-    >,
+    resolver: DeletionTargetResolver,
+    isReverseSync: boolean,
     alreadyImportedElementInserts: Set<Id64String>,
-    alreadyImportedModelInserts: Set<Id64String>
+    alreadyImportedModelInserts: Set<Id64String>,
+    processedSourceElementInserts: ReadonlySet<Id64String> | undefined
   ): Promise<void> {
-    let targetId = await this.findTargetElementIdForDeletion(
-      sourceId,
-      federationGuid,
-      deletedScopeEsaByElementId
-    );
-    if (
-      targetId === undefined &&
-      this.sourceDb === (await this._provenanceManager.getProvenanceSourceDb())
-    ) {
+    let targetId = resolver.findTargetElementId(sourceId, federationGuid);
+    if (targetId === undefined && !isReverseSync) {
       const contextTargetId = this.context.findTargetElementId(sourceId);
       if (Id64.isValidId64(contextTargetId)) targetId = contextTargetId;
     }
@@ -2646,7 +2581,15 @@ export class IModelTransformer extends IModelExportHandler {
     this.context.remapElement(sourceId, targetId);
     // If an entity insert and an entity delete both point to the same entity in target iModel, that means that entity was recreated.
     // In such case an entity update will be triggered and we no longer need to delete the entity.
-    if (alreadyImportedElementInserts.has(targetId)) {
+    if (
+      alreadyImportedElementInserts.has(targetId) ||
+      this.wasRecreatedInSkippedChangeset(
+        sourceId,
+        federationGuid,
+        targetId,
+        processedSourceElementInserts
+      )
+    ) {
       this.exporter.sourceDbChanges?.element.deleteIds.delete(sourceId);
     }
     if (alreadyImportedModelInserts.has(targetId)) {
@@ -2654,7 +2597,42 @@ export class IModelTransformer extends IModelExportHandler {
     }
   }
 
+  /**
+   * Whether a deleted source element was recreated with the same federation GUID in a changeset that this run does
+   * not process. For example, a reverse synchronization skips changesets pushed by forward synchronizations. If a
+   * forward synchronization recreated the element in the branch, the processed changes contain the old element's
+   * delete but not the new element's insert, and the delete would otherwise remove the target element that the
+   * recreated element still maps to. Recreations whose insert is processed are handled by `alreadyImportedElementInserts`.
+   * @note Like the target lookups in [[DeletionTargetResolver]], these federation GUID lookups stay per GUID through
+   * cached synchronous statements, which measured faster than a set-based query per deletion batch.
+   */
+  private wasRecreatedInSkippedChangeset(
+    deletedSourceId: Id64String,
+    federationGuid: string | undefined,
+    targetId: Id64String,
+    processedSourceElementInserts: ReadonlySet<Id64String> | undefined
+  ): boolean {
+    if (
+      processedSourceElementInserts === undefined ||
+      federationGuid === undefined
+    )
+      return false;
+    const liveSourceId =
+      this.sourceDb.elements.getIdFromFederationGuid(federationGuid);
+    if (
+      liveSourceId === undefined ||
+      liveSourceId === deletedSourceId ||
+      processedSourceElementInserts.has(liveSourceId)
+    )
+      return false;
+    return (
+      this.targetDb.elements.getIdFromFederationGuid(federationGuid) ===
+      targetId
+    );
+  }
+
   private async _tryInitChangesetData(args?: ProcessChangesOptions) {
+    this._changesetRangesOmitSkipped = false;
     if (
       !args ||
       this.sourceDb.iTwinId === undefined ||
@@ -2718,6 +2696,9 @@ export class IModelTransformer extends IModelExportHandler {
       await this._provenanceManager.getChangesetsToSkip();
 
     Logger.logTrace(loggerCategory, `changesets to skip: ${changesetsToSkip}`);
+    this._changesetRangesOmitSkipped = changesetsToSkip.some(
+      (index) => index >= startChangesetIndex && index <= endChangesetIndex
+    );
     this._changesetRanges = rangesFromRangeAndSkipped(
       startChangesetIndex,
       endChangesetIndex,
@@ -2928,7 +2909,7 @@ export class TemplateModelCloner extends IModelTransformer {
     const target = new IModelImporter(editTxn, {
       autoExtendProjectExtents: false, // autoExtendProjectExtents is intended for transformation service use cases, not template --> instance cloning
     });
-    super({ source: editTxn.iModel, target }, { noProvenance: true }); // WIP: need to decide the proper way to handle provenance
+    super({ source: editTxn.iModel, target }, { enableProvenance: false }); // WIP: need to decide the proper way to handle provenance
   }
   /** Place a template from the sourceDb at the specified placement in the target model within the targetDb.
    * @param sourceTemplateModelId The Id of the template model in the sourceDb
