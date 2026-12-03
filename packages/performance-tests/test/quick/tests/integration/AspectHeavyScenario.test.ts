@@ -120,6 +120,7 @@ describe("aspect-heavy scenarios", () => {
               aspectsPerElement,
               updatedElementCount,
               updatedModelCount,
+              bulkAspectWriteMode: "batch",
               // The source is unchanged, so reconciliation writes no aspects
               // and every target aspect keeps its ID.
               numElementAspectsInserted: 0,

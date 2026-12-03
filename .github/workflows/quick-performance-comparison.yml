@@ -17,6 +17,8 @@ on:
           - changeset-scanning
           - schema-processing
           - standalone-full-transformation
+          - aspect-heavy-noop
+          - aspect-heavy-process-changes
       fixture:
         description: Fixture id (blank uses the scenario's default)
         required: false
