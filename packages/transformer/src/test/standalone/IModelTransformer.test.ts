@@ -5452,7 +5452,9 @@ describe("IModelTransformer", () => {
     });
   });
 
-  it("should export all aspects when schema and aspect class names use SQLite reserved keywords", async () => {
+  it("should export all aspects when schema and aspect class names use SQLite reserved keywords", async (ctx) => {
+    // Before 5.16, the native aspect insert doesn't escape reserved-keyword class names, so the source aspects can't be created.
+    if (Semver.lt(coreBackendPkgJson.version, "5.16.0")) ctx.skip();
     // arrange
     // prepare source
     const sourceDbFile: string = IModelTransformerTestUtils.prepareOutputFile(
