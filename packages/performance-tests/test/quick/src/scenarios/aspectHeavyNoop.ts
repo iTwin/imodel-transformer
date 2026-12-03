@@ -3,13 +3,13 @@
  * See LICENSE.md in the project root for license terms and full copyright notice.
  *--------------------------------------------------------------------------------------------*/
 
-import { Id64String } from "@itwin/core-bentley";
-import { EditTxn, ElementAspect, IModelDb } from "@itwin/core-backend";
-import { ElementAspectProps } from "@itwin/core-common";
+import { Id64String, Logger } from "@itwin/core-bentley";
+import { EditTxn, IModelDb } from "@itwin/core-backend";
 import {
   ChangedInstanceIds,
   IModelImporter,
   IModelTransformer,
+  TransformerLoggerCategory,
 } from "@itwin/imodel-transformer";
 import {
   PreparedDataset,
@@ -45,32 +45,34 @@ interface AspectCounters {
   deleted: number;
 }
 
-class AspectCountingImporter extends IModelImporter {
-  public readonly aspectCounters: AspectCounters = {
-    inserted: 0,
-    updated: 0,
-    deleted: 0,
+const aspectWriteMessage = /^(Inserted|Updated|Deleted) \S+ elementId=\[/;
+const importerLoggerCategory: string = TransformerLoggerCategory.IModelImporter;
+
+/**
+ * Counts the importer's per-aspect write log messages. Overriding the importer's aspect hooks
+ * would also count writes, but it disables bulk aspect writes, so the benchmark would not measure
+ * the default write path.
+ */
+async function countAspectWrites(
+  counters: AspectCounters,
+  run: () => Promise<void>
+): Promise<void> {
+  // Restore the original static method after the run; calls go through `.call(Logger, ...)`.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const logInfo = Logger.logInfo;
+  Logger.logInfo = (category, message, metaData) => {
+    if (category === importerLoggerCategory) {
+      const verb = aspectWriteMessage.exec(message)?.[1];
+      if (verb === "Inserted") counters.inserted++;
+      else if (verb === "Updated") counters.updated++;
+      else if (verb === "Deleted") counters.deleted++;
+    }
+    logInfo.call(Logger, category, message, metaData);
   };
-
-  protected override async onInsertElementAspect(
-    aspectProps: ElementAspectProps
-  ): Promise<Id64String> {
-    this.aspectCounters.inserted++;
-    return super.onInsertElementAspect(aspectProps);
-  }
-
-  protected override async onUpdateElementAspect(
-    aspectProps: ElementAspectProps
-  ): Promise<void> {
-    this.aspectCounters.updated++;
-    await super.onUpdateElementAspect(aspectProps);
-  }
-
-  protected override async onDeleteElementAspect(
-    aspect: ElementAspect
-  ): Promise<void> {
-    this.aspectCounters.deleted++;
-    await super.onDeleteElementAspect(aspect);
+  try {
+    await run();
+  } finally {
+    Logger.logInfo = logInfo;
   }
 }
 
@@ -177,7 +179,12 @@ function createAspectHeavyScenario(
     );
 
   let editTxn: EditTxn | undefined;
-  let importer: AspectCountingImporter | undefined;
+  let importer: IModelImporter | undefined;
+  const aspectCounters: AspectCounters = {
+    inserted: 0,
+    updated: 0,
+    deleted: 0,
+  };
   let transformer: IModelTransformer | undefined;
   let initialAspectIds: Set<Id64String> | undefined;
   let updatedElementCount = 0;
@@ -229,7 +236,7 @@ function createAspectHeavyScenario(
 
       editTxn = new EditTxn(targetDb, `Repeated aspect-heavy ${operation}`);
       editTxn.start();
-      importer = new AspectCountingImporter(editTxn);
+      importer = new IModelImporter(editTxn);
       transformer = new IModelTransformer(
         { source: sourceDb, target: importer },
         {
@@ -243,7 +250,10 @@ function createAspectHeavyScenario(
     async measure() {
       if (transformer === undefined)
         throw new Error("Aspect-heavy transformer was not prepared");
-      await transformer.process();
+      const measuredTransformer = transformer;
+      await countAspectWrites(aspectCounters, async () =>
+        measuredTransformer.process()
+      );
     },
     async finish() {
       if (
@@ -281,9 +291,13 @@ function createAspectHeavyScenario(
         aspectsPerElement,
         updatedElementCount,
         updatedModelCount,
-        numElementAspectsInserted: importer.aspectCounters.inserted,
-        numElementAspectsUpdated: importer.aspectCounters.updated,
-        numElementAspectsDeleted: importer.aspectCounters.deleted,
+        // Transformer builds without bulk aspect writes have no mode.
+        bulkAspectWriteMode:
+          (importer as { readonly bulkAspectWriteMode?: string })
+            .bulkAspectWriteMode ?? "unavailable",
+        numElementAspectsInserted: aspectCounters.inserted,
+        numElementAspectsUpdated: aspectCounters.updated,
+        numElementAspectsDeleted: aspectCounters.deleted,
         targetAspectIdsBefore: initialAspectIds.size,
         targetAspectIdsAfter: finalAspectIds.size,
         targetAspectIdsReplaced: replacedAspectIds,
