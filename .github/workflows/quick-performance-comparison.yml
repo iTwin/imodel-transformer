@@ -18,6 +18,7 @@ on:
           - standalone-full-transformation
           - aspect-heavy-noop
           - aspect-heavy-process-changes
+          - aspect-heavy-target-edits
       fixture:
         description: Fixture id (blank uses the scenario's default)
         required: false

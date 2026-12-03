@@ -13,6 +13,7 @@ import { schemaProcessingBenchmark } from "../scenarios/schemaProcessing.js";
 import {
   aspectHeavyNoopBenchmark,
   aspectHeavyProcessChangesBenchmark,
+  aspectHeavyTargetEditsBenchmark,
 } from "../scenarios/aspectHeavyNoop.js";
 import { standaloneDriveRelationshipProcessingBenchmark } from "../scenarios/standaloneDriveRelationshipProcessing.js";
 import { standaloneFullTransformationBenchmark } from "../scenarios/standaloneFullTransformation.js";
@@ -27,6 +28,7 @@ const registrations: readonly BenchmarkRegistration[] = Object.freeze([
   standaloneDriveRelationshipProcessingBenchmark,
   aspectHeavyNoopBenchmark,
   aspectHeavyProcessChangesBenchmark,
+  aspectHeavyTargetEditsBenchmark,
 ]);
 
 const scenarios = new Map<string, BenchmarkScenarioDefinition>();

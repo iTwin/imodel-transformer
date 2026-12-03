@@ -107,7 +107,7 @@ full transformation so all relationship endpoints are mapped. Its timed
 saving, and output-shape validation are untimed. This is a fresh-snapshot
 relationship benchmark, not incremental changeset coverage.
 
-The `aspect-heavy-noop` scenario builds a standalone source with one unique and two multi-aspects per element, transforms it once during untimed `prepare()`, then measures a second `process()` with no source changes. The default fixture is 1,000 elements/3,000 aspects; `aspect-heavy-noop-10k-3` scales that to 10,000/30,000, and `aspectsPerElement` in the recipe makes the aspect ratio easy to change. `aspect-heavy-process-changes` uses a local HubMock fixture and measures `processChanges()` with every workload element and its model marked updated in `ChangedInstanceIds`, without editing the source. Both scenarios report per-sample importer counters and before/after target aspect-ID counts in `samples.jsonl` and `summary.json`.
+The `aspect-heavy-noop` scenario builds a standalone source with one unique and two multi-aspects per element, transforms it once during untimed `prepare()`, then measures a second `process()` with no source changes. The default fixture is 1,000 elements/3,000 aspects; `aspect-heavy-noop-10k-3` scales that to 10,000/30,000, and `aspectsPerElement` in the recipe makes the aspect ratio easy to change. `aspect-heavy-process-changes` uses a local HubMock fixture and measures `processChanges()` with every workload element and its model marked updated in `ChangedInstanceIds`, without editing the source. `aspect-heavy-target-edits` uses the `aspect-heavy-noop` fixtures but edits the target in untimed `prepare()`: every unique aspect gets a new payload, and each element's first multi-aspect is, in rotation, deleted, joined by an extra multi-aspect, or given a new payload. The measured rerun restores the target, so it inserts, updates, and deletes aspects (667/1,000/666 at 1,000 elements). All three scenarios report per-sample importer counters and before/after target aspect-ID counts in `samples.jsonl` and `summary.json`.
 
 `realistic-building-transform` is a deterministic synthetic workload modeled
 only from aggregate transformer-relevant characteristics of a representative
@@ -250,6 +250,7 @@ Registered fixtures per scenario:
 | `standalone-drive-relationship-processing` | `realistic-building-transform`, `realistic-building-transform-large`                                                                                                                                       | `realistic-building-transform`      |
 | `aspect-heavy-noop`                        | `aspect-heavy-noop-1k-3`, `aspect-heavy-noop-10k-3`                                                                                                                                                        | `aspect-heavy-noop-1k-3`            |
 | `aspect-heavy-process-changes`             | `aspect-heavy-process-changes-1k-3`                                                                                                                                                                        | `aspect-heavy-process-changes-1k-3` |
+| `aspect-heavy-target-edits`                | `aspect-heavy-noop-1k-3`, `aspect-heavy-noop-10k-3`                                                                                                                                                        | `aspect-heavy-noop-1k-3`            |
 | `schema-processing`                        | `schema-processing-large`                                                                                                                                                                                  | `schema-processing-large`           |
 | `changeset-scanning`                       | `update-heavy-scan`                                                                                                                                                                                        | `update-heavy-scan`                 |
 
@@ -262,6 +263,7 @@ QUICK_PERF_FIXTURE=aspect-heavy-noop-10k-3 \
 pnpm test:quick
 
 QUICK_PERF_SCENARIO=aspect-heavy-process-changes pnpm test:quick
+QUICK_PERF_SCENARIO=aspect-heavy-target-edits pnpm test:quick
 ```
 
 Example in a POSIX shell:
