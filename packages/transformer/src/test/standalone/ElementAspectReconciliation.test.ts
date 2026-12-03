@@ -26,6 +26,7 @@ import {
   IModelTransformer,
   IModelTransformOptions,
 } from "../../IModelTransformer.js";
+import { tryGetAspect } from "../../ElementAspectCleanup.js";
 import {
   CountingIModelImporter,
   createStartedEditTxn,
@@ -607,8 +608,11 @@ describe("ElementAspect reconciliation", () => {
     const first = await transform();
     // Inserting a derived unique aspect doesn't replace an existing base-class
     // one, so the target owner ends up with both.
-    withEditTxn(targetDb, "add a derived unique aspect", (txn) =>
-      insertAspect(txn, derivedUniqueA, first.targetOwners[0], "o0-derived")
+    const derivedId = withEditTxn(
+      targetDb,
+      "add a derived unique aspect",
+      (txn) =>
+        insertAspect(txn, derivedUniqueA, first.targetOwners[0], "o0-derived")
     );
     withEditTxn(sourceDb, "use derived class", (txn) => {
       txn.deleteAspect(sourceAspectIds["o0-unique"]);
@@ -617,9 +621,10 @@ describe("ElementAspect reconciliation", () => {
 
     const second = await transform();
     expectTargetMatchesSource(second.targetOwners);
-    // Deleting the base-class aspect also deletes the derived one, which is
-    // inserted again.
-    expectAspectWrites(second.importer, 1, 0, 1);
+    // Before iTwin.js 5.16, deleting the base-class aspect also deletes the
+    // derived one, which is inserted again with a new ID.
+    const keptId = tryGetAspect(targetDb, derivedId) !== undefined;
+    expectAspectWrites(second.importer, keptId ? 0 : 1, 0, 1);
   });
 
   it("finds related unique aspects without querying the class hierarchy", async () => {

@@ -708,7 +708,7 @@ export class IModelImporter {
 
   /** Import an ElementUniqueAspect into the target iModel.
    * @note Only an existing aspect of exactly `aspectProps.classFullName` on the owner is reused, and it is updated only when its properties differ.
-   * iModel unique-aspect writes treat base and derived classes as one slot: inserting replaces an aspect of a derived class, and deleting an aspect of a base class also deletes derived ones.
+   * iModel unique-aspect writes treat base and derived classes as one slot: inserting replaces an aspect of a derived class, and deleting an aspect of a base class can also delete derived ones (it does before iTwin.js 5.16).
    * So if there is no exact match, the owner's unique aspects of a base or derived class are deleted through [[onDeleteElementAspect]] before the aspect is inserted.
    * If there is one, base-class aspects that the transformer would delete after the owner's aspects are imported are deleted first, and the aspect is inserted again if that deleted it too.
    * @returns the ID of the reused or inserted aspect
@@ -740,7 +740,7 @@ export class IModelImporter {
       return this.onInsertElementAspect(aspectProps);
     }
     this._elementAspectCleanup.retain(existing.id);
-    // Deleting a base-class aspect after the import would also delete the
+    // Deleting a base-class aspect after the import could also delete the
     // matched aspect, so delete it now. Derived-class aspects can be left for
     // the cleanup because deleting them doesn't affect a base class.
     const doomedBases = related.filter(
