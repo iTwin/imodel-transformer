@@ -16,6 +16,7 @@ import {
   IModelError,
   QueryBinder,
 } from "@itwin/core-common";
+import type { AspectRowRef } from "./BulkAspectWrites.js";
 
 /** Deletes replaceable ElementAspects of target owners that an owner batch did not reuse, while preserving excluded classes and aspects the caller protects, such as transformer provenance.
  *
@@ -35,7 +36,10 @@ export class ElementAspectCleanup {
   public constructor(
     private readonly _targetDb: IModelDb,
     private readonly _editTxn: EditTxn,
-    private readonly _deleteAspect: (aspect: ElementAspect) => Promise<void>
+    private readonly _deleteAspect: (aspect: ElementAspect) => Promise<void>,
+    /** When it returns a callback, [[deleteUnretained]] deletes all remaining candidates with that one call instead of one at a time through `_deleteAspect`. */
+    private readonly _bulkDeleteAspects?: () =>
+      ((aspects: readonly AspectRowRef[]) => Promise<void>) | undefined
   ) {}
 
   /** Records the replaceable unique and multi-aspects owned by the supplied target elements as deletion candidates, replacing any previous candidates.
@@ -166,12 +170,45 @@ export class ElementAspectCleanup {
         "The target EditTxn must be active when deleting ElementAspects."
       );
     }
+    const bulkDelete = this._bulkDeleteAspects?.();
+    if (bulkDelete !== undefined) {
+      // Bulk deletion rejects missing IDs, so delete only candidates that still exist.
+      const aspects = await this.queryExistingAspects(candidateIds);
+      if (aspects.length > 0) await bulkDelete(aspects);
+      return;
+    }
     for (const aspectId of candidateIds) {
       // Deleting a unique aspect also deletes unique aspects of derived
       // classes on the same element, so a candidate may already be gone.
       const aspect = tryGetAspect(this._targetDb, aspectId);
       if (aspect !== undefined) await this._deleteAspect(aspect);
     }
+  }
+
+  /** Returns the rows of the aspects in `aspectIds` that exist in the target, reading the whole result before returning. */
+  private async queryExistingAspects(
+    aspectIds: ReadonlySet<Id64String>
+  ): Promise<AspectRowRef[]> {
+    const aspects: AspectRowRef[] = [];
+    const params = new QueryBinder().bindIdSet("aspectIds", aspectIds);
+    for (const aspectClassFullName of [
+      ElementUniqueAspect.classFullName,
+      ElementMultiAspect.classFullName,
+    ]) {
+      const ecsql = `SELECT aspect.ECInstanceId, aspect.Element.Id, ec_classname(aspect.ECClassId)
+        FROM ${aspectClassFullName} aspect
+        INNER JOIN IdSet(:aspectIds) ids ON ids.id = aspect.ECInstanceId`;
+      for await (const row of this._targetDb.createQueryReader(ecsql, params, {
+        usePrimaryConn: true,
+      })) {
+        aspects.push({
+          id: row[0],
+          element: { id: row[1] },
+          classFullName: row[2],
+        });
+      }
+    }
+    return aspects;
   }
 }
 

@@ -14,6 +14,12 @@ With `includeSourceProvenance`, cloned source `ExternalSourceAspect`s whose scop
 
 See [Processing ElementAspects](../learning/transformer/element-aspect-processing.md) for details.
 
+## Bulk ElementAspect writes
+
+`IModelImporter` now batches ElementAspect writes with the bulk `EditTxn.insertAspects`, `updateAspects`, and `deleteAspects` APIs added in `@itwin/core-backend` 5.16. The inserts, updates, and deletes that reconciliation decides on, cleanup's deletes, and transformer provenance `ExternalSourceAspect` writes are queued while the exporter processes a batch of owner elements, then written with one call per operation. Each owner element is updated once per flush instead of once per aspect, so `Element.onUpdated` fires once for each owner. Updates are incremental, so properties that the transformer does not set, such as provenance `jsonProperties` and checksums, are kept.
+
+Subclasses that override `IModelImporter.onInsertElementAspect`, `onUpdateElementAspect`, or `onDeleteElementAspect` keep the per-aspect behavior so their overrides still see every aspect. See [Bulk writes](../learning/transformer/element-aspect-processing.md#bulk-writes).
+
 ## Required-reference import moved into `IModelTransformer.onExportElement`
 
 The `@internal` `IModelExportHandler.preExportElement` hook has been removed. `IModelExporter` now calls only `onExportElement` for each accepted element. `IModelTransformer.onExportElement` imports any required references (such as a category, parent, or model) that are not yet mapped in the target before it transforms the element, which is the work `preExportElement` used to do.
