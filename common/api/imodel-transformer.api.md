@@ -46,6 +46,27 @@ import { SchemaKey } from '@itwin/ecschema-metadata';
 import { SqliteChangeOp } from '@itwin/core-backend';
 import { Transform } from '@itwin/core-geometry';
 
+// @internal
+export type BulkAspectWriteMode = "off" | "perOwner" | "batch";
+
+// @internal
+export const bulkAspectWritesEnvVar = "TRANSFORMER_BULK_ASPECTS";
+
+// @internal
+export interface BulkAspectWriteStats {
+    bulkCalls: number;
+    bulkOwners: number;
+    bulkRows: number;
+    // (undocumented)
+    deletedRows: number;
+    flushes: number;
+    insertedRows: number;
+    queuedRows: number;
+    // (undocumented)
+    updatedRows: number;
+    writeMs: number;
+}
+
 // @public
 export class ChangedInstanceIds {
     constructor(db: IModelDb);
@@ -190,6 +211,9 @@ export interface ExternalSourceAspectDeletionRecord extends DeletionRecordBase {
 }
 
 // @internal
+export function getBulkAspectWriteStats(): BulkAspectWriteStats;
+
+// @internal
 export function hasEntityChanged(entity: Entity, entityProps: EntityProps, namesToIgnore?: Set<string>): boolean;
 
 // @beta
@@ -264,17 +288,25 @@ export abstract class IModelExportHandler {
 // @beta
 export class IModelImporter {
     constructor(editTxn: EditTxn, options?: IModelImportOptions);
+    // @internal
+    get bulkAspectWriteMode(): BulkAspectWriteMode;
     computeProjectExtents(): void;
     deleteElement(elementId: Id64String): Promise<void>;
     deleteElements(elementIds: ReadonlySet<Id64String>): Promise<void>;
     deleteModel(modelId: Id64String): Promise<void>;
     deleteRelationship(relationshipProps: RelationshipPropsForDelete): Promise<void>;
+    // @internal
+    discardElementAspectWrites(): void;
     readonly doNotUpdateElementIds: Set<string>;
     get editTxn(): EditTxn;
     protected readonly _editTxn: EditTxn;
     // @internal
     get elementAspectCleanup(): ElementAspectCleanup;
     finalize(): void;
+    // @internal
+    flushElementAspectWrites(): Promise<void>;
+    // @internal
+    flushElementAspectWritesSync(): number;
     importElement(elementProps: ElementProps): Promise<Id64String>;
     importElementMultiAspects(aspectPropsArray: ElementAspectProps[],
     filterFunc?: (a: ElementMultiAspect) => boolean): Promise<Id64String[]>;
@@ -299,6 +331,14 @@ export class IModelImporter {
     readonly options: Required<IModelImportOptions>;
     progressInterval: number;
     // @internal
+    queueElementMultiAspects(aspectPropsArray: ElementAspectProps[], filterFunc: (a: ElementMultiAspect) => boolean, onId: (index: number, id: Id64String) => void): void;
+    // @internal
+    queueElementUniqueAspect(aspectProps: ElementAspectProps, onId: (id: Id64String) => void): void;
+    // @internal
+    queueUntrackedElementAspectInsert(aspectProps: ElementAspectProps, onId?: (id: Id64String) => void, key?: string): void;
+    // @internal
+    queueUntrackedElementAspectUpdate(aspectProps: ElementAspectProps): void;
+    // @internal
     registerEntityExistenceCache(cache: EntityExistenceCache): void;
     readonly targetDb: IModelDb;
     // @internal
@@ -310,6 +350,8 @@ export interface IModelImportOptions {
     autoExtendProjectExtents?: boolean | {
         excludeOutliers: boolean;
     };
+    // @internal
+    bulkAspectWrites?: BulkAspectWriteMode;
     preserveElementIdsForFiltering?: boolean;
     simplifyElementGeometry?: boolean;
     skipPropagateChangesToRootElements?: boolean;
@@ -563,6 +605,9 @@ export interface RelationshipPropsForDelete {
     // (undocumented)
     id: Id64String;
 }
+
+// @internal
+export function resetBulkAspectWriteStats(): void;
 
 // @beta
 export interface SchemaProcessingContext {

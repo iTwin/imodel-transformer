@@ -103,6 +103,12 @@ remaps must identify a valid target element. If duplicate current-scope element
 provenance exists for one source identifier, the earliest
 `ExternalSourceAspect` remains authoritative.
 
+## Bulk ElementAspect writes
+
+`IModelImporter` now batches ElementAspect writes with the bulk `EditTxn.insertAspects`, `updateAspects`, and `deleteAspects` APIs added in `@itwin/core-backend` 5.16. Unique aspects, multi-aspects, and transformer provenance `ExternalSourceAspect`s are queued while the exporter processes a batch of owner elements, then written with one call per operation. Each owner element is updated once per flush instead of once per aspect, so `Element.onUpdated` fires once for each owner. Updates are incremental, so properties that the transformer does not set, such as provenance `jsonProperties` and checksums, are kept.
+
+Subclasses that override `IModelImporter.onInsertElementAspect`, `onUpdateElementAspect`, or `onDeleteElementAspect` keep the per-aspect behavior so their overrides still see every aspect.
+
 ## Set-based element hierarchy traversal in full exports
 
 `IModelExporter` now discovers element hierarchies during full exports (`exportAll()`, `exportModelContents()`, `exportChildElements()`) with a single streamed recursive ECSQL query per traversal root instead of one `queryChildren()` round trip per visited element. Observable export behavior is unchanged for root order, sibling order (ECInstanceId ascending), depth-first pre-order, element filtering, subtree suppression, and exporter callbacks. The streamed loop yields while consuming every result row, including descendants skipped inside rejected subtrees, so large exports remain responsive.
