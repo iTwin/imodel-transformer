@@ -110,6 +110,7 @@ import {
   ChangesetScanner,
   CollectedChanges,
   DeletionBatch,
+  ElementDeletionRecord,
   ExternalSourceAspectDeletionRecord,
   RelationshipDeletionRecord,
 } from "./ChangesetScanner.js";
@@ -369,6 +370,12 @@ export type ProcessChangesOptions = ExportChangesOptions & {
 type ChangeDataState =
   "uninited" | "has-changes" | "no-changes" | "unconnected";
 
+/** The class and federation GUID of a live source element. */
+interface SourceElementIdentity {
+  ecClassId: Id64String;
+  federationGuid: string | undefined;
+}
+
 /**
  * @beta
  */
@@ -447,6 +454,12 @@ export class IModelTransformer extends IModelExportHandler {
    */
   private _targetModelsImportedInCurrentTransform: Id64Set =
     new Set<Id64String>();
+
+  /**
+   * Target elements of source elements whose IDs a different source element reused, to delete once the changes are
+   * exported. Maps each target element ID to the reused source element ID.
+   */
+  private _oldTargetsOfReusedSourceIds = new Map<Id64String, Id64String>();
 
   /** the options that were used to initialize this transformer */
   private readonly _options: MarkRequired<
@@ -1356,7 +1369,19 @@ export class IModelTransformer extends IModelExportHandler {
       const targetElementId = this.targetDb.elements.getIdFromFederationGuid(
         sourceElement.federationGuid
       );
-      if (targetElementId !== undefined && Id64.isValid(targetElementId)) {
+      if (
+        targetElementId !== undefined &&
+        Id64.isValid(targetElementId) &&
+        this._oldTargetsOfReusedSourceIds.get(targetElementId) ===
+          sourceElement.id
+      ) {
+        // The element that reused this ID kept the deleted element's FederationGuid, so it matches the old target,
+        // which may have a different class. Delete the old target now so the new element can be inserted with it.
+        await this.deleteOldTargetOfReusedSourceId(targetElementId);
+      } else if (
+        targetElementId !== undefined &&
+        Id64.isValid(targetElementId)
+      ) {
         this.context.remapElement(sourceElement.id, targetElementId); // record that the targetElement was found
         return targetElementId;
       }
@@ -1377,6 +1402,13 @@ export class IModelTransformer extends IModelExportHandler {
     const maybeTargetElem =
       this.targetDb.elements.getElement(maybeTargetElementId);
     if (maybeTargetElem.classFullName !== targetElementProps.classFullName) {
+      // An old target of a reused source element ID would be deleted later anyway. Delete it now so the element is
+      // inserted with its Code.
+      if (
+        this._oldTargetsOfReusedSourceIds.has(maybeTargetElementId) &&
+        (await this.deleteOldTargetOfReusedSourceId(maybeTargetElementId))
+      )
+        return Id64.invalid;
       targetElementProps.code = Code.createEmpty(); // clear out invalid code
       return Id64.invalid;
     }
@@ -1568,11 +1600,15 @@ export class IModelTransformer extends IModelExportHandler {
     }
   }
 
-  /** Maps the deleted source element IDs and passes the target IDs to the importer as one set. */
+  /**
+   * Maps the deleted source element IDs and passes the target IDs to the importer as one set, together with the target
+   * elements of deleted source elements whose IDs a different element reused. Those reused IDs aren't in
+   * `sourceElementIds`, and this is called with an empty set when only such target elements need deleting.
+   */
   public override async onDeleteElements(
     sourceElementIds: ReadonlySet<Id64String>
   ): Promise<void> {
-    const targetElementIds = new Set<Id64String>();
+    const targetElementIds = this.takeOldTargetsOfReusedSourceIds();
     for (const sourceElementId of sourceElementIds) {
       const targetElementId = this.context.findTargetElementId(sourceElementId);
       if (
@@ -1583,6 +1619,39 @@ export class IModelTransformer extends IModelExportHandler {
       }
     }
     await this.importer.deleteElements(targetElementIds);
+  }
+
+  /**
+   * Takes the old target elements of reused source element IDs that still need deleting. Skips a target that a source
+   * element was mapped to during this transformation, by Code or because the reused ID's new element was.
+   */
+  private takeOldTargetsOfReusedSourceIds(): Set<Id64String> {
+    const targetElementIds = new Set<Id64String>();
+    for (const [targetElementId, sourceElementId] of this
+      ._oldTargetsOfReusedSourceIds) {
+      if (
+        !this._targetElementIdsRemappedByCode.has(targetElementId) &&
+        this.context.findTargetElementId(sourceElementId) !== targetElementId
+      )
+        targetElementIds.add(targetElementId);
+    }
+    this._oldTargetsOfReusedSourceIds.clear();
+    return targetElementIds;
+  }
+
+  /**
+   * Deletes an old target of a reused source element ID before the other deletions, when an element of another class
+   * matches it by FederationGuid or Code and needs that identity.
+   * @returns whether the target was deleted. The importer keeps a target that something else still uses.
+   */
+  private async deleteOldTargetOfReusedSourceId(
+    targetElementId: Id64String
+  ): Promise<boolean> {
+    this._oldTargetsOfReusedSourceIds.delete(targetElementId);
+    await this.importer.deleteElements(new Set([targetElementId]));
+    return (
+      this.targetDb.elements.tryGetElementProps(targetElementId) === undefined
+    );
   }
 
   /** Override of [IModelExportHandler.onExportModel]($transformer) that is called when a Model should be exported from the source iModel.
@@ -2359,6 +2428,22 @@ export class IModelTransformer extends IModelExportHandler {
     const deletionBatches = this._deletionBatches;
     if (deletionBatches === undefined) return;
 
+    // A source element ID reused by a different element maps to the new element, not to the deleted element's target,
+    // so the new element is imported on its own and the old target is resolved from its deletion records below.
+    this._oldTargetsOfReusedSourceIds.clear();
+    const reusedSourceElementIds =
+      this.findReusedSourceElementIds(deletionBatches);
+    const previousTargetIdsOfReusedIds = new Map<Id64String, Id64String>();
+    for (const sourceId of reusedSourceElementIds.keys()) {
+      const targetId = this.context.findTargetElementId(sourceId);
+      if (Id64.isValidId64(targetId)) {
+        previousTargetIdsOfReusedIds.set(sourceId, targetId);
+        this.context.removeElement(sourceId);
+      }
+      // The deleted element's model goes with its target, and the new element's model is exported if it has one.
+      this.exporter.sourceDbChanges?.model.deleteIds.delete(sourceId);
+    }
+
     // For later use when processing deletes.
     const alreadyImportedElementInserts = new Set<Id64String>();
     const alreadyImportedModelInserts = new Set<Id64String>();
@@ -2423,7 +2508,22 @@ export class IModelTransformer extends IModelExportHandler {
           resolver,
           isReverseSync
         );
-      for (const element of batch.elements)
+      for (const element of batch.elements) {
+        const liveIdentity = reusedSourceElementIds.get(element.ecInstanceId);
+        if (
+          liveIdentity !== undefined &&
+          !this.isSameElementIdentity(element, liveIdentity)
+        ) {
+          await this.processReusedElementDeletion(
+            element,
+            liveIdentity,
+            resolver,
+            isReverseSync,
+            alreadyImportedElementInserts,
+            previousTargetIdsOfReusedIds.get(element.ecInstanceId)
+          );
+          continue;
+        }
         await this.processDeletedElement(
           element.ecInstanceId,
           element.federationGuid,
@@ -2433,7 +2533,9 @@ export class IModelTransformer extends IModelExportHandler {
           alreadyImportedModelInserts,
           processedSourceElementInserts
         );
-      for (const model of batch.models)
+      }
+      for (const model of batch.models) {
+        if (reusedSourceElementIds.has(model.ecInstanceId)) continue;
         await this.processDeletedElement(
           model.ecInstanceId,
           undefined,
@@ -2443,7 +2545,165 @@ export class IModelTransformer extends IModelExportHandler {
           alreadyImportedModelInserts,
           processedSourceElementInserts
         );
+      }
     }
+
+    // With preserved element IDs, the old target has the reused ID, which the new element is inserted with.
+    if (
+      this._options.preserveElementIdsForFiltering &&
+      this._oldTargetsOfReusedSourceIds.size > 0
+    )
+      await this.importer.deleteElements(
+        this.takeOldTargetsOfReusedSourceIds()
+      );
+  }
+
+  /**
+   * Finds source element IDs that a different element reused after the element with that ID was deleted. A deletion
+   * record identifies the deleted element, and an ID with one is reused if the processed changes also insert or update
+   * it and the live element's class or federation GUID differs from the record's.
+   * @note An element of the same class that had no federation GUID can't be told apart from a recreation of it.
+   * @returns the live identity of each reused ID.
+   */
+  private findReusedSourceElementIds(
+    deletionBatches: readonly DeletionBatch[]
+  ): Map<Id64String, SourceElementIdentity> {
+    const reused = new Map<Id64String, SourceElementIdentity>();
+    const elementChanges = this.exporter.sourceDbChanges?.element;
+    if (elementChanges === undefined) return reused;
+    const liveIdentities = new Map<
+      Id64String,
+      SourceElementIdentity | undefined
+    >();
+    for (const batch of deletionBatches) {
+      for (const record of batch.elements) {
+        const sourceId = record.ecInstanceId;
+        if (
+          reused.has(sourceId) ||
+          (!elementChanges.insertIds.has(sourceId) &&
+            !elementChanges.updateIds.has(sourceId))
+        )
+          continue;
+        if (!liveIdentities.has(sourceId))
+          liveIdentities.set(
+            sourceId,
+            this.querySourceElementIdentity(sourceId)
+          );
+        const liveIdentity = liveIdentities.get(sourceId);
+        if (
+          liveIdentity !== undefined &&
+          !this.isSameElementIdentity(record, liveIdentity)
+        ) {
+          Logger.logInfo(
+            loggerCategory,
+            `Source element ID ${sourceId} was reused by a different element after a deletion; its old target element will be deleted unless another source element now has its identity.`
+          );
+          reused.set(sourceId, liveIdentity);
+        }
+      }
+    }
+    return reused;
+  }
+
+  private querySourceElementIdentity(
+    sourceId: Id64String
+  ): SourceElementIdentity | undefined {
+    return this.sourceDb.withPreparedSqliteStatement(
+      "SELECT ECClassId, FederationGuid FROM bis_Element WHERE Id=?",
+      (stmt) => {
+        stmt.bindId(1, sourceId);
+        if (!stmt.nextRow()) return undefined;
+        return {
+          ecClassId: stmt.getValueId(0),
+          federationGuid: stmt.isValueNull(1)
+            ? undefined
+            : stmt.getValueGuid(1),
+        };
+      }
+    );
+  }
+
+  /** Whether a deletion record describes the same element as a live identity, as far as the record can tell. */
+  private isSameElementIdentity(
+    record: ElementDeletionRecord,
+    liveIdentity: SourceElementIdentity
+  ): boolean {
+    if (record.ecClassId !== liveIdentity.ecClassId) return false;
+    if (record.federationGuid === undefined) return true;
+    return (
+      liveIdentity.federationGuid !== undefined &&
+      Guid.normalize(record.federationGuid) ===
+        Guid.normalize(liveIdentity.federationGuid)
+    );
+  }
+
+  /**
+   * Helper function for [[prepareSourceChanges]]. Finds the target of an element deleted from the source whose ID a
+   * different element reused, and schedules that target for deletion unless another source element now has the deleted
+   * element's identity and will update it.
+   * @param deletion the deletion record of the element whose ID was reused.
+   * @param liveIdentity the identity of the element that reused the ID.
+   * @param resolver finds the target, using lookups read for the whole deletion batch.
+   * @param isReverseSync whether this is a reverse synchronization.
+   * @param alreadyImportedElementInserts targets of source elements inserted by the processed changes.
+   * @param previousTargetId the target the reused ID was mapped to by provenance, used when the record can't find one.
+   */
+  private async processReusedElementDeletion(
+    deletion: ElementDeletionRecord,
+    liveIdentity: SourceElementIdentity,
+    resolver: DeletionTargetResolver,
+    isReverseSync: boolean,
+    alreadyImportedElementInserts: ReadonlySet<Id64String>,
+    previousTargetId: Id64String | undefined
+  ): Promise<void> {
+    const sourceId = deletion.ecInstanceId;
+    let targetId = resolver.findTargetElementId(
+      sourceId,
+      deletion.federationGuid
+    );
+    // Provenance can map the reused ID to the new element's target, by federation GUID, which isn't the old target.
+    if (
+      targetId === undefined &&
+      !isReverseSync &&
+      previousTargetId !== undefined &&
+      (liveIdentity.federationGuid === undefined ||
+        this.targetDb.elements.getIdFromFederationGuid(
+          liveIdentity.federationGuid
+        ) !== previousTargetId)
+    )
+      targetId = previousTargetId;
+    // The deleted element was inserted since the last synchronization and never reached the target.
+    if (!targetId) return;
+
+    // The old target's provenance aspect for the reused ID would map the ID back to it in later synchronizations if the
+    // target survives: when another source element updates it, matches it by Code, or still uses it.
+    if (!isReverseSync) {
+      const provenanceAspect =
+        await ProvenanceManager.queryScopeExternalSourceAspect(this.targetDb, {
+          classFullName: ExternalSourceAspect.classFullName,
+          element: { id: targetId },
+          scope: { id: this.targetScopeElementId },
+          kind: ExternalSourceAspect.Kind.Element,
+          identifier: sourceId,
+        });
+      if (provenanceAspect !== undefined)
+        (await this._provenanceManager.getProvenanceEditTxn()).deleteAspect(
+          provenanceAspect.aspectId
+        );
+    }
+
+    const sourceIdWithOldIdentity =
+      deletion.federationGuid !== undefined
+        ? this.sourceDb.elements.getIdFromFederationGuid(
+            deletion.federationGuid
+          )
+        : undefined;
+    const oldIdentityMoved =
+      sourceIdWithOldIdentity !== undefined &&
+      sourceIdWithOldIdentity !== sourceId;
+    // Otherwise another source element now maps to the old target and updates it.
+    if (!oldIdentityMoved && !alreadyImportedElementInserts.has(targetId))
+      this._oldTargetsOfReusedSourceIds.set(targetId, sourceId);
   }
 
   /**
@@ -2794,7 +3054,18 @@ export class IModelTransformer extends IModelExportHandler {
     this._targetElementIdsRemappedByCode.clear();
     this._targetModelsImportedInCurrentTransform.clear();
     // must wait for initialization of synchronization provenance data
+    const exporterDeletesElements =
+      (this.exporter.sourceDbChanges?.element.deleteIds.size ?? 0) > 0;
     await this.exporter.exportChanges(await this.getExportInitOpts(options));
+    // Old targets of reused source IDs are deleted through onDeleteElements, which the exporter calls only when the
+    // source changes delete an element.
+    if (
+      this.exporter.visitElements &&
+      !exporterDeletesElements &&
+      this._oldTargetsOfReusedSourceIds.size > 0
+    )
+      await this.onDeleteElements(new Set());
+    this._oldTargetsOfReusedSourceIds.clear();
     await this.completePartiallyCommittedElements();
     await this.completePartiallyCommittedAspects();
 

@@ -2057,6 +2057,11 @@ export class ChangedInstanceIds {
   public font = new ChangedInstanceOps();
   private _classKinds?: SourceClassKinds;
   private readonly _aspectOwnerElementIds = new Set<Id64String>();
+  /** IDs whose insert cancelled an earlier delete, per kind of instance, so a later delete of the ID restores it. */
+  private readonly _insertsReplacingDeletes = new Map<
+    ChangedInstanceOps,
+    Set<Id64String>
+  >();
 
   /** Element IDs that own the aspects represented by `aspect` changes.
    * @internal
@@ -2410,6 +2415,17 @@ export class ChangedInstanceIds {
     }
   }
 
+  private insertsReplacingDeletes(
+    changedInstanceOps: ChangedInstanceOps
+  ): Set<Id64String> {
+    let ids = this._insertsReplacingDeletes.get(changedInstanceOps);
+    if (ids === undefined) {
+      ids = new Set();
+      this._insertsReplacingDeletes.set(changedInstanceOps, ids);
+    }
+    return ids;
+  }
+
   private handleChange(
     changedInstanceOps: ChangedInstanceOps,
     changeType: SqliteChangeOp,
@@ -2418,17 +2434,22 @@ export class ChangedInstanceIds {
     // if changeType is a delete and we already have the id in the inserts then we can remove the id from the inserts.
     // if changeType is a delete and we already have the id in the updates then we can remove the id from the updates AND add it to the deletes.
     // if changeType is an insert and we already have the id in the deletes then we can remove the id from the deletes AND add it to the inserts.
+    // if a delete then cancels that insert, the id goes back to the deletes, because the entity deleted first still needs deleting.
     if (changeType === "Inserted") {
       changedInstanceOps.insertIds.add(id);
-      changedInstanceOps.deleteIds.delete(id);
+      if (changedInstanceOps.deleteIds.delete(id))
+        this.insertsReplacingDeletes(changedInstanceOps).add(id);
     } else if (changeType === "Updated") {
       if (!changedInstanceOps.insertIds.has(id))
         changedInstanceOps.updateIds.add(id);
     } else if (changeType === "Deleted") {
       // If we've inserted the entity at some point already and now we're seeing a delete. We can simply remove the entity from our inserted ids without adding it to deletedIds.
-      if (changedInstanceOps.insertIds.has(id))
+      if (changedInstanceOps.insertIds.has(id)) {
         changedInstanceOps.insertIds.delete(id);
-      else {
+        // The insert reused the ID of an entity deleted earlier, which still needs deleting.
+        if (this.insertsReplacingDeletes(changedInstanceOps).delete(id))
+          changedInstanceOps.deleteIds.add(id);
+      } else {
         changedInstanceOps.updateIds.delete(id);
         changedInstanceOps.deleteIds.add(id);
       }
