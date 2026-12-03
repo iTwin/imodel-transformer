@@ -10,6 +10,13 @@ export * from "./IModelTransformContext.js";
 export * from "./schema-processing/SchemaProcessingStrategy.js";
 export * from "./IModelTransformerError.js";
 export * from "./BranchProvenanceInitializer.js";
+export {
+  type BulkAspectWriteMode,
+  type BulkAspectWriteStats,
+  bulkAspectWritesEnvVar,
+  getBulkAspectWriteStats,
+  resetBulkAspectWriteStats,
+} from "./BulkAspectWrites.js";
 export type {
   CollectedChanges,
   DeletionBatch,
