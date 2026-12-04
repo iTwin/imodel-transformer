@@ -73,6 +73,9 @@ export class ProvenanceManager {
 
   private _targetClassNameToClassIdCache = new Map<string, string>();
 
+  /** Whether each checked scope element is a copy of a source element, so the lookups run once per element instead of once per owner batch. */
+  private _isSourceCopyCache = new Map<Id64String, boolean>();
+
   private readonly _targetEditTxn: EditTxn;
   private readonly _sourceEditTxn?: EditTxn;
 
@@ -441,14 +444,15 @@ export class ProvenanceManager {
     const isReverseSynchronization = await this._isReverseSynchronization();
     for (const { id, fedGuid } of candidates) {
       if (remappedRootIds.has(id)) continue;
-      if (
-        fedGuid !== undefined &&
-        (await this._sourceHasFederationGuid(fedGuid))
-      )
-        continue;
-      if (await this._isTrackedInCurrentScope(id, isReverseSynchronization))
-        continue;
-      otherScopeIds.add(id);
+      let isSourceCopy = this._isSourceCopyCache.get(id);
+      if (isSourceCopy === undefined) {
+        isSourceCopy =
+          (fedGuid !== undefined &&
+            (await this._sourceHasFederationGuid(fedGuid))) ||
+          (await this._isTrackedInCurrentScope(id, isReverseSynchronization));
+        this._isSourceCopyCache.set(id, isSourceCopy);
+      }
+      if (!isSourceCopy) otherScopeIds.add(id);
     }
     return otherScopeIds;
   }
@@ -1056,6 +1060,8 @@ export class ProvenanceManager {
     sourceElementId: Id64String,
     targetElementId: Id64String
   ): Promise<ExternalSourceAspectProps> {
+    // The element is about to be tracked in the current scope, which makes it a copy of a source element.
+    this._isSourceCopyCache.delete(targetElementId);
     return ProvenanceManager.initElementProvenanceOptions(
       sourceElementId,
       targetElementId,
