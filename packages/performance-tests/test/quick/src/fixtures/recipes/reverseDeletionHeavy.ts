@@ -45,6 +45,7 @@ function reverseDeletionHeavyDistribution(
       aspects: { inserts: 0, updates: 0, deletes: 2 * parameters.scale },
       relationships: { inserts: 0, updates: 0, deletes: 0 },
       geometryUpdates: 0,
+      direction: "reverse",
       sourceChangesets: 0,
       targetChangesets: reverseTargetChangesets,
     },

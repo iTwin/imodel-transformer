@@ -87,6 +87,7 @@ function largeBaseDistribution(
       aspects: { inserts: 0, updates: 0, deletes: 0 },
       relationships: { inserts: 0, updates: 0, deletes: 0 },
       geometryUpdates: 0,
+      direction: "forward",
       sourceChangesets: largeBaseSourceChangesets,
     },
   };

@@ -156,6 +156,7 @@ describe("quick performance scenario catalog", () => {
         elements: { deletes: 10_000, inserts: 0, updates: 0 },
         relationships: { deletes: 0, inserts: 0, updates: 0 },
         geometryUpdates: 0,
+        direction: "forward",
         sourceChangesets: 1,
       },
     });
@@ -187,6 +188,7 @@ describe("quick performance scenario catalog", () => {
         elements: { deletes: 10_000, inserts: 0, updates: 0 },
         relationships: { deletes: 0, inserts: 0, updates: 0 },
         geometryUpdates: 0,
+        direction: "reverse",
         sourceChangesets: 0,
         targetChangesets: 2,
       },

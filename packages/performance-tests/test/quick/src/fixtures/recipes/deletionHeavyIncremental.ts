@@ -65,6 +65,7 @@ function deletionHeavyDistribution(
       },
       relationships: { inserts: 0, updates: 0, deletes: 0 },
       geometryUpdates: 0,
+      direction: "forward",
       sourceChangesets: 1,
     },
   };

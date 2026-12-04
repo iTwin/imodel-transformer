@@ -39,6 +39,7 @@ export function benchmarkSample(
       elements: { deletes: 1, inserts: 1, updates: 1 },
       geometryUpdates: 1,
       relationships: { deletes: 1, inserts: 1, updates: 1 },
+      direction: "forward",
       sourceChangesets: 1,
     },
     reconstructionMilliseconds: 3,

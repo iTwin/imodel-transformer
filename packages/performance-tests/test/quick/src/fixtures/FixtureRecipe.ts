@@ -128,7 +128,8 @@ export interface FixtureRecipe<
   ): Promise<TArtifactData | void>;
   /**
    * Optional target changes applied after the live-hub provider establishes provenance and applies
-   * source changes. Only valid for the `source-and-empty-target` topology.
+   * source changes. Only valid for the `source-and-empty-target` topology, and required exactly when
+   * the distribution's operations have the `reverse` direction.
    */
   applyTargetChangesets?(
     targetDb: BriefcaseDb,
@@ -316,6 +317,15 @@ export function configureFixture<TParameters, TState, TArtifactData>(
   const parameters = deepFreeze(structuredClone(configuration.parameters));
   const distribution = deepFreeze(recipe.distribution(parameters));
   assertIdentityInput(distribution, "Fixture distribution");
+  const { direction, targetChangesets } = distribution.operations;
+  const reverse = direction === "reverse";
+  if (
+    reverse !== (targetChangesets !== undefined) ||
+    reverse !== (recipe.applyTargetChangesets !== undefined)
+  )
+    throw new Error(
+      `Fixture recipe "${recipe.id}" must declare targetChangesets and applyTargetChangesets exactly when its operations direction is reverse`
+    );
   const schemaFiles = Object.freeze([...(recipe.identity.schemaFiles ?? [])]);
   const descriptor: FixtureDescriptor = Object.freeze({
     id: configuration.id,

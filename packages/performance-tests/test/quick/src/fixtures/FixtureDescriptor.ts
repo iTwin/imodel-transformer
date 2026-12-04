@@ -14,11 +14,14 @@ export interface FixtureOperationCounts {
     Record<"deletes" | "inserts" | "updates", number>
   >;
   readonly geometryUpdates: number;
-  readonly sourceChangesets: number;
   /**
-   * Changesets pushed to the target after provenance is established. When present, the element,
-   * aspect, and relationship operations describe target changes for reverse synchronization.
+   * Which iModel the element, aspect, relationship, and geometry operations change.
+   * - `forward`: the recipe changes the source in `sourceChangesets` changesets for a forward synchronization.
+   * - `reverse`: the recipe changes the target in `targetChangesets` changesets for a reverse synchronization.
    */
+  readonly direction: "forward" | "reverse";
+  readonly sourceChangesets: number;
+  /** Changesets pushed to the target after provenance is established. Required when `direction` is `reverse`, and absent otherwise. */
   readonly targetChangesets?: number;
 }
 
