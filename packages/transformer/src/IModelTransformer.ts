@@ -141,26 +141,19 @@ export interface IModelTransformOptions {
    */
   targetScopeElementId?: Id64String;
 
-  /** Set to `true` if IModelTransformer should not record its provenance.
+  /** Whether IModelTransformer records its provenance in the target.
    * Provenance tracks a target element back to its corresponding source element and is essential for [[IModelTransformer.process]] to work properly when [[IModelTransformOptions.argsForProcessChanges]] are provided.
-   * Turning off IModelTransformer provenance is really only relevant for producing snapshots or another one time transformations.
+   * Set to `false` only for snapshots or other one-time transformations.
    * @note See the [[includeSourceProvenance]] option for determining whether existing source provenance is cloned into the target.
-   * @note The default is `false` which means that new IModelTransformer provenance will be recorded.
+   * @default true
    */
-  noProvenance?: boolean;
+  enableProvenance?: boolean;
 
   /** Set to `true` to clone existing source provenance into the target.
-   * @note See the [[noProvenance]] option for determining whether new IModelTransformer provenance is recorded.
+   * @note See the [[enableProvenance]] option for determining whether new IModelTransformer provenance is recorded.
    * @note The default is `false` which means that existing provenance in the source will not be carried into the target.
    */
   includeSourceProvenance?: boolean;
-
-  /** Flag that indicates that the target iModel was created by copying the source iModel.
-   * This is common when the target iModel is intended to be a *branch* of the source iModel.
-   * This *hint* is essential to properly initialize the source to target element mapping and to cause provenance to be recorded for future synchronizations.
-   * @note This *hint* is typically only set for the first synchronization after the iModel was copied since every other synchronization can utilize the provenance.
-   */
-  wasSourceIModelCopiedToTarget?: boolean;
 
   /** Flag that indicates whether or not the transformation process needs to consider the source geometry before cloning/transforming.
    * For standard cases, it is not required to load the source GeometryStream in JavaScript since the cloning happens in native code.
@@ -202,7 +195,7 @@ export interface IModelTransformOptions {
    * @note "ignore" passes the issue down to consuming applications, iModels that have invalid element references
    *       like this can cause errors, and you should consider adding custom logic in your transformer to remove the
    *       reference depending on your use case.
-   * @default "reject"
+   * @default "ignore"
    * @beta
    */
   danglingReferencesBehavior?: "reject" | "ignore";
@@ -458,17 +451,11 @@ export class IModelTransformer extends IModelExportHandler {
   /** the options that were used to initialize this transformer */
   private readonly _options: MarkRequired<
     IModelTransformOptions,
-    "targetScopeElementId" | "danglingReferencesBehavior"
+    "targetScopeElementId" | "danglingReferencesBehavior" | "enableProvenance"
   >;
   private _changesetRanges: [number, number][] | undefined = undefined;
   /** Whether [[_changesetRanges]] leaves out changesets to skip that fall within the synchronization range. */
   private _changesetRangesOmitSkipped = false;
-
-  /**
-   * Set if the transformer is being used to perform the provenance initialization step of a fork initialization.
-   * In general don't use the transformer for that, prefer [[BranchProvenanceInitializer.initializeBranchProvenance]]
-   */
-  private _isProvenanceInitTransform?: boolean;
 
   /** The element classes that are considered to define provenance in the iModel */
   public static get provenanceElementClasses(): (typeof Entity)[] {
@@ -499,7 +486,8 @@ export class IModelTransformer extends IModelExportHandler {
       targetScopeElementId:
         options?.targetScopeElementId ?? IModel.rootSubjectId,
       danglingReferencesBehavior:
-        options?.danglingReferencesBehavior ?? "reject",
+        options?.danglingReferencesBehavior ?? "ignore",
+      enableProvenance: options?.enableProvenance ?? true,
       branchRelationshipDataBehavior:
         options?.branchRelationshipDataBehavior ?? "reject",
       skipPropagateChangesToRootElements:
@@ -513,10 +501,6 @@ export class IModelTransformer extends IModelExportHandler {
         "Authorization client is not set in IModelHost. If the transformer needs an accessToken, then it will fail."
       );
     }
-    this._isProvenanceInitTransform = this._options
-      .wasSourceIModelCopiedToTarget
-      ? true
-      : undefined;
     // initialize exporter and sourceDb
     if (source instanceof IModelDb) {
       this.exporter = new IModelExporter(source);
@@ -575,7 +559,6 @@ export class IModelTransformer extends IModelExportHandler {
       this.sourceDb,
       this.targetDb,
       this._options.targetScopeElementId,
-      !!this._isProvenanceInitTransform,
       !!this._options.argsForProcessChanges
     );
     this._provenanceManager = new ProvenanceManager(
@@ -681,7 +664,7 @@ export class IModelTransformer extends IModelExportHandler {
     );
     Logger.logInfo(
       loggerCategory,
-      `this._noProvenance=${this._options.noProvenance}`
+      `this._enableProvenance=${this._options.enableProvenance}`
     );
     Logger.logInfo(
       loggerCategory,
@@ -690,10 +673,6 @@ export class IModelTransformer extends IModelExportHandler {
     Logger.logInfo(
       loggerCategory,
       `this._cloneUsingBinaryGeometry=${this._options.cloneUsingBinaryGeometry}`
-    );
-    Logger.logInfo(
-      loggerCategory,
-      `this._wasSourceIModelCopiedToTarget=${this._options.wasSourceIModelCopiedToTarget}`
     );
     Logger.logInfo(
       TransformerLoggerCategory.IModelImporter,
@@ -1471,16 +1450,8 @@ export class IModelTransformer extends IModelExportHandler {
   public override async onExportElement(sourceElement: Element): Promise<void> {
     await this.preExportElement(sourceElement);
     this.markSourceEntityExists(sourceElement);
-    let targetElementId: Id64String = Id64.invalid;
-    let targetElementProps: ElementProps;
-    if (this._options.wasSourceIModelCopiedToTarget) {
-      targetElementId = sourceElement.id;
-      targetElementProps =
-        this.targetDb.elements.getElementProps(targetElementId);
-    } else {
-      targetElementId = this.context.findTargetElementId(sourceElement.id);
-      targetElementProps = await this.onTransformElement(sourceElement);
-    }
+    let targetElementId = this.context.findTargetElementId(sourceElement.id);
+    const targetElementProps = await this.onTransformElement(sourceElement);
 
     // if an existing remapping was not yet found, check by FederationGuid and then by Code
     if (!Id64.isValid(targetElementId))
@@ -1541,9 +1512,7 @@ export class IModelTransformer extends IModelExportHandler {
       }
     }
 
-    if (!this._options.wasSourceIModelCopiedToTarget) {
-      await this.importer.importElement(targetElementProps); // don't need to import if iModel was copied
-    }
+    await this.importer.importElement(targetElementProps);
 
     if (targetElementProps.id === undefined) {
       throw new Error(
@@ -1571,7 +1540,7 @@ export class IModelTransformer extends IModelExportHandler {
     const provenanceDb = await this.getProvenanceDb();
     const provenanceEditTxn =
       await this._provenanceManager.getProvenanceEditTxn();
-    if (!this._options.noProvenance) {
+    if (this._options.enableProvenance) {
       const provenance:
         string | MarkRequired<ExternalSourceAspectProps, "id"> | undefined =
         this._options.forceExternalSourceAspectProvenance ||
@@ -1836,9 +1805,7 @@ export class IModelTransformer extends IModelExportHandler {
   private async finalizeTransformation() {
     this.importer.finalize();
     this._cloneContext.existenceCache.clear();
-    await this.updateSynchronizationVersion({
-      initializeReverseSyncVersion: this._isProvenanceInitTransform,
-    });
+    await this.updateSynchronizationVersion();
 
     // TODO: ignore if we remove change cache usage
     if (!this._options.noDetachChangeCache) {
@@ -1910,7 +1877,7 @@ export class IModelTransformer extends IModelExportHandler {
     const provenanceEditTxn =
       await this._provenanceManager.getProvenanceEditTxn();
     if (
-      !this._options.noProvenance &&
+      this._options.enableProvenance &&
       Id64.isValid(targetRelationshipInstanceId)
     ) {
       const needsEsaProvenance =
@@ -2907,7 +2874,7 @@ export class TemplateModelCloner extends IModelTransformer {
     const target = new IModelImporter(editTxn, {
       autoExtendProjectExtents: false, // autoExtendProjectExtents is intended for transformation service use cases, not template --> instance cloning
     });
-    super({ source: editTxn.iModel, target }, { noProvenance: true }); // WIP: need to decide the proper way to handle provenance
+    super({ source: editTxn.iModel, target }, { enableProvenance: false }); // WIP: need to decide the proper way to handle provenance
   }
   /** Place a template from the sourceDb at the specified placement in the target model within the targetDb.
    * @param sourceTemplateModelId The Id of the template model in the sourceDb
