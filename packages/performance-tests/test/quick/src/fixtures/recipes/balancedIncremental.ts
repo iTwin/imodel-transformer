@@ -77,6 +77,7 @@ function balancedDistribution(
         deletes: 33 * scale,
       },
       geometryUpdates: 6 * scale,
+      direction: "forward",
       sourceChangesets: 8,
     },
   };
