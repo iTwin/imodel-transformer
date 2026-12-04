@@ -388,6 +388,110 @@ export class ProvenanceManager {
     );
   }
 
+  /**
+   * Returns the target scope elements of other transformations whose Element and Relationship
+   * ExternalSourceAspects appear on the supplied target elements.
+   * A scope element qualifies when it owns a Scope ExternalSourceAspect and is not a copy of a source element.
+   * Aspects cloned from the source with `includeSourceProvenance` always point at a copy of a source element,
+   * so they are never reported here and continue to follow the source.
+   * An element is a copy of a source element when it is a remapped root element, shares a FederationGuid with
+   * a source element, or is tracked by Element provenance in the current target scope.
+   */
+  public async queryOtherTargetScopeElementIds(
+    targetElementIds: ReadonlySet<Id64String>
+  ): Promise<Set<Id64String>> {
+    const otherScopeIds = new Set<Id64String>();
+    if (targetElementIds.size === 0) return otherScopeIds;
+
+    const targetDb = this._context.targetDb;
+    const candidateQuery = `
+      SELECT DISTINCT scope.ECInstanceId id, scope.FederationGuid fedGuid
+      FROM bis.ExternalSourceAspect esa
+      INNER JOIN IdSet(:ownerIds) owners ON owners.id = esa.Element.Id
+      INNER JOIN bis.Element scope ON scope.ECInstanceId = esa.Scope.Id
+      WHERE esa.Kind IN (:elementKind, :relationshipKind)
+        AND esa.Scope.Id <> :currentScopeId
+        AND EXISTS (
+          SELECT 1 FROM bis.ExternalSourceAspect scopeEsa
+          WHERE scopeEsa.Element.Id = scope.ECInstanceId
+            AND scopeEsa.Kind = :scopeKind
+        )
+    `;
+    const candidateParams = new QueryBinder()
+      .bindIdSet("ownerIds", targetElementIds)
+      .bindString("elementKind", ExternalSourceAspect.Kind.Element)
+      .bindString("relationshipKind", ExternalSourceAspect.Kind.Relationship)
+      .bindString("scopeKind", ExternalSourceAspect.Kind.Scope)
+      .bindId("currentScopeId", this._targetScopeElementId);
+    const candidates: { id: Id64String; fedGuid?: GuidString }[] = [];
+    for await (const row of targetDb.createQueryReader(
+      candidateQuery,
+      candidateParams,
+      { usePrimaryConn: true }
+    )) {
+      candidates.push({ id: row.id, fedGuid: row.fedGuid ?? undefined });
+    }
+    if (candidates.length === 0) return otherScopeIds;
+
+    const remappedRootIds = new Set(
+      ["0x1", "0xe", "0x10"].map((rootId) =>
+        this._context.findTargetElementId(rootId)
+      )
+    );
+    const isReverseSynchronization = await this._isReverseSynchronization();
+    for (const { id, fedGuid } of candidates) {
+      if (remappedRootIds.has(id)) continue;
+      if (
+        fedGuid !== undefined &&
+        (await this._sourceHasFederationGuid(fedGuid))
+      )
+        continue;
+      if (await this._isTrackedInCurrentScope(id, isReverseSynchronization))
+        continue;
+      otherScopeIds.add(id);
+    }
+    return otherScopeIds;
+  }
+
+  private async _sourceHasFederationGuid(
+    fedGuid: GuidString
+  ): Promise<boolean> {
+    const reader = this._context.sourceDb.createQueryReader(
+      "SELECT 1 FROM bis.Element WHERE FederationGuid = StrToGuid(:fedGuid) LIMIT 1",
+      new QueryBinder().bindString("fedGuid", fedGuid),
+      { usePrimaryConn: true }
+    );
+    return reader.step();
+  }
+
+  /** Whether Element provenance in the current target scope links `targetElementId` to a source element. */
+  private async _isTrackedInCurrentScope(
+    targetElementId: Id64String,
+    isReverseSynchronization: boolean
+  ): Promise<boolean> {
+    // Provenance is stored in the target for forward synchronizations and in the source for reverse ones.
+    const provenanceDb = isReverseSynchronization
+      ? this._context.sourceDb
+      : this._context.targetDb;
+    const elementCondition = isReverseSynchronization
+      ? "Identifier = :targetElementId"
+      : "Element.Id = :targetElementId";
+    const params = new QueryBinder()
+      .bindId("scopeId", this._targetScopeElementId)
+      .bindString("kind", ExternalSourceAspect.Kind.Element);
+    if (isReverseSynchronization)
+      params.bindString("targetElementId", targetElementId);
+    else params.bindId("targetElementId", targetElementId);
+    const reader = provenanceDb.createQueryReader(
+      `SELECT 1 FROM bis.ExternalSourceAspect
+        WHERE Scope.Id = :scopeId AND Kind = :kind AND ${elementCondition}
+        LIMIT 1`,
+      params,
+      { usePrimaryConn: true }
+    );
+    return reader.step();
+  }
+
   // ── Provenance DB direction ────────────────────────────────────────────
 
   /** Return the IModelDb where provenance is stored (for reads/queries).

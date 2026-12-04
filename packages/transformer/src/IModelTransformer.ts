@@ -430,6 +430,9 @@ export class IModelTransformer extends IModelExportHandler {
   protected _partiallyCommittedElementIds: Id64Set = new Set<Id64String>();
   protected _partiallyCommittedAspectIds: Id64Set = new Set<Id64String>();
 
+  /** Target scopes of other transformations whose provenance the current ElementAspect owner batch preserves. */
+  private _otherProvenanceScopeIds: ReadonlySet<Id64String> = new Set();
+
   /**
    * Tracks target element IDs that were remapped by Code during the current
    * transformation pass. Used to prevent deletion of target elements that have been remapped
@@ -2082,17 +2085,47 @@ export class IModelTransformer extends IModelExportHandler {
       }
     }
 
+    // Element and Relationship provenance of other target scopes on shared target elements
+    // must survive cleanup. Without includeSourceProvenance, cleanup never touches ExternalSourceAspects.
+    this._otherProvenanceScopeIds = this._options.includeSourceProvenance
+      ? await this._provenanceManager.queryOtherTargetScopeElementIds(
+          targetElementIds
+        )
+      : new Set();
+
     const cleanup = this.importer.elementAspectCleanup;
     await cleanup.collect(
       targetElementIds,
       excludedElementAspectClassFullNames,
       (aspect) =>
-        isTransformerProvenanceAspect(aspect, this.targetScopeElementId)
+        isTransformerProvenanceAspect(aspect, this.targetScopeElementId) ||
+        this.isOtherScopeProvenanceAspect(aspect)
     );
     return async (exported) => {
       if (exported) await cleanup.deleteUnretained();
       else cleanup.discard();
     };
+  }
+
+  /** Whether `aspect` is Element or Relationship provenance of another target scope on a shared target element. */
+  private isOtherScopeProvenanceAspect(aspect: ElementAspect): boolean {
+    if (!(aspect instanceof ExternalSourceAspect)) return false;
+    const scopeId = aspect.scope?.id;
+    return (
+      scopeId !== undefined &&
+      (aspect.kind === ExternalSourceAspect.Kind.Element ||
+        aspect.kind === ExternalSourceAspect.Kind.Relationship) &&
+      this._otherProvenanceScopeIds.has(scopeId)
+    );
+  }
+
+  /** Whether `aspect` is transformer provenance that cleanup preserved and source aspects must not overwrite. */
+  private isPreservedProvenanceAspect(aspect: ElementMultiAspect): boolean {
+    return (
+      (aspect instanceof ExternalSourceAspect &&
+        aspect.scope?.id === this.targetScopeElementId) ||
+      this.isOtherScopeProvenanceAspect(aspect)
+    );
   }
 
   /** Override of [IModelExportHandler.onExportElementUniqueAspect]($transformer) that imports an ElementUniqueAspect into the target iModel when it is exported from the source iModel.
@@ -2128,15 +2161,9 @@ export class IModelTransformer extends IModelExportHandler {
     }
     const targetIds = await this.importer.importElementMultiAspects(
       await Promise.all(targetAspectPropsArray),
-      (a) => {
-        const isExternalSourceAspectFromTransformer =
-          a instanceof ExternalSourceAspect &&
-          a.scope?.id === this.targetScopeElementId;
-        return (
-          !this._options.includeSourceProvenance ||
-          !isExternalSourceAspectFromTransformer
-        );
-      }
+      (a) =>
+        !this._options.includeSourceProvenance ||
+        !this.isPreservedProvenanceAspect(a)
     );
     for (let i = 0; i < targetIds.length; ++i) {
       this.context.remapElementAspect(sourceAspects[i].id, targetIds[i]);

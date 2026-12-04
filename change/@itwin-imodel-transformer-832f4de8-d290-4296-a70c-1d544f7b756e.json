@@ -1,0 +1,7 @@
+{
+  "type": "patch",
+  "comment": "Keep the element and relationship provenance of other target scopes on shared target elements when includeSourceProvenance is set",
+  "packageName": "@itwin/imodel-transformer",
+  "email": "DanRod1999@users.noreply.github.com",
+  "dependentChangeType": "patch"
+}
