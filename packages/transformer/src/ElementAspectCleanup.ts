@@ -31,6 +31,8 @@ export class ElementAspectCleanup {
   private _aspectsByOwner = new Map<Id64String, ElementAspect[]>();
   /** The target connection's change count after [[collect]] or the importer's last write; undefined when no aspects are loaded. */
   private _expectedChangeCount?: number;
+  /** Whether a batch was collected and not yet deleted or discarded. */
+  private _isActive = false;
 
   public constructor(
     private readonly _targetDb: IModelDb,
@@ -38,17 +40,26 @@ export class ElementAspectCleanup {
     private readonly _deleteAspect: (aspect: ElementAspect) => Promise<void>
   ) {}
 
-  /** Records the replaceable unique and multi-aspects owned by the supplied target elements as deletion candidates, replacing any previous candidates.
+  /** Records the replaceable unique and multi-aspects owned by the supplied target elements as deletion candidates.
    * Aspects of excluded classes, and aspects for which `isProtected` returns true, are never candidates.
+   * @throws Error if the previous batch has not been completed with [[deleteUnretained]] or [[discard]]. Replacing it would silently skip its deletions.
    */
   public async collect(
     targetElementIds: ReadonlySet<Id64String>,
     excludedElementAspectClassFullNames: ReadonlySet<string>,
     isProtected: (aspect: ElementAspect) => boolean = () => false
   ): Promise<void> {
+    if (this._isActive) {
+      throw new Error(
+        "An ElementAspect cleanup batch is already active. Call deleteUnretained or discard before collecting another batch."
+      );
+    }
+    if (targetElementIds.size === 0) {
+      this._isActive = true;
+      return;
+    }
+
     // Build the batch locally so a failed query leaves no partial batch behind.
-    this.discard();
-    if (targetElementIds.size === 0) return;
 
     const candidateIds = new Set<Id64String>();
     const aspectsByOwner = new Map<Id64String, ElementAspect[]>();
@@ -87,6 +98,7 @@ export class ElementAspectCleanup {
     this._candidateIds = candidateIds;
     this._aspectsByOwner = aspectsByOwner;
     this._expectedChangeCount = this.targetChangeCount();
+    this._isActive = true;
   }
 
   /** Returns the owner's target aspects of exactly `classFullName`, or all of them when it is omitted, in ECInstanceId order, from the aspects loaded by [[collect]].
@@ -119,6 +131,7 @@ export class ElementAspectCleanup {
     this._candidateIds = new Set<Id64String>();
     this._aspectsByOwner = new Map<Id64String, ElementAspect[]>();
     this._expectedChangeCount = undefined;
+    this._isActive = false;
   }
 
   /** Drops all loaded aspects if the target changed since [[collect]] or the importer's last write, which means code other than the importer wrote to it. */
@@ -167,8 +180,9 @@ export class ElementAspectCleanup {
       );
     }
     for (const aspectId of candidateIds) {
-      // Deleting a unique aspect also deletes unique aspects of derived
-      // classes on the same element, so a candidate may already be gone.
+      // Before iTwin.js 5.16, deleting a unique aspect also deletes unique
+      // aspects of derived classes on the same element, so a candidate may
+      // already be gone.
       const aspect = tryGetAspect(this._targetDb, aspectId);
       if (aspect !== undefined) await this._deleteAspect(aspect);
     }
@@ -206,13 +220,13 @@ export function isSameClass(
   );
 }
 
-/** The natural key of an ExternalSourceAspect on its owner. Kinds and IDs never contain `|`, and the identifier comes last, so distinct keys can't collide.
+/** The natural key of an ExternalSourceAspect on its owner: its kind, scope, and identifier. Distinct triples always produce distinct keys.
  * @internal
  */
 export function externalSourceAspectKey(
   aspect: Pick<ExternalSourceAspectProps, "kind" | "scope" | "identifier">
 ): string {
-  return `${aspect.kind}|${aspect.scope?.id}|${aspect.identifier}`;
+  return JSON.stringify([aspect.kind, aspect.scope?.id, aspect.identifier]);
 }
 
 /** Returns the aspect, or undefined if it no longer exists.

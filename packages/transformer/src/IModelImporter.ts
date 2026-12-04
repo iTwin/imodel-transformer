@@ -873,25 +873,29 @@ export class IModelImporter {
         this._elementAspectCleanup.retain(aspect.id);
 
       const matched = new Array<boolean>(currentAspects.length).fill(false);
-      const pair = (proposed: ProposedAspect, currentIndex: number): void => {
+      const pair = (
+        proposed: ProposedAspect,
+        currentIndex: number,
+        changed: boolean
+      ): void => {
         const current = currentAspects[currentIndex];
         matched[currentIndex] = true;
         proposed.props.id = current.id;
         result[proposed.index] = current.id;
-        if (hasEntityChanged(current, proposed.props))
-          updates.push(proposed.props);
+        if (changed) updates.push(proposed.props);
       };
-      /** Pairs each of `candidates` with the first unpaired target aspect that `isMatch` accepts, and returns the candidates left unpaired. */
+      /** Pairs each of `candidates` with the first unpaired target aspect that `isMatch` accepts, and returns the candidates left unpaired. `changed` tells whether this pass's pairs differ from their target aspects. */
       const pairFirst = (
         candidates: ProposedAspect[],
-        isMatch: (current: ElementAspect, proposed: ProposedAspect) => boolean
+        isMatch: (current: ElementAspect, proposed: ProposedAspect) => boolean,
+        changed: boolean
       ): ProposedAspect[] =>
         candidates.filter((proposed) => {
           const currentIndex = currentAspects.findIndex(
             (current, index) => !matched[index] && isMatch(current, proposed)
           );
           if (currentIndex === -1) return true;
-          pair(proposed, currentIndex);
+          pair(proposed, currentIndex, changed);
           return false;
         });
 
@@ -903,12 +907,13 @@ export class IModelImporter {
           hasEntityChanged(currentAspects[index], proposed.props)
         )
           return true;
-        pair(proposed, index);
+        pair(proposed, index, false);
         return false;
       });
       unpaired = pairFirst(
         unpaired,
-        (current, proposed) => !hasEntityChanged(current, proposed.props)
+        (current, proposed) => !hasEntityChanged(current, proposed.props),
+        false
       );
       if (
         isSameClass(
@@ -920,7 +925,11 @@ export class IModelImporter {
           unpaired,
           (current, proposed) =>
             externalSourceAspectKey(current as ExternalSourceAspect) ===
-            externalSourceAspectKey(proposed.props as ExternalSourceAspectProps)
+            externalSourceAspectKey(
+              proposed.props as ExternalSourceAspectProps
+            ),
+          // Any unchanged target aspect was already paired by value.
+          true
         );
       // Without a known identity, pairing a changed aspect with an arbitrary
       // target aspect could move another aspect's values into it, which a

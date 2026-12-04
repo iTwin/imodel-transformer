@@ -88,6 +88,48 @@ const schemaXml = `<?xml version="1.0" encoding="UTF-8"?>
     <ECProperty propertyName="Value" typeName="string"/>
     <ECProperty propertyName="Note" typeName="string"/>
   </ECEntityClass>
+  <ECStructClass typeName="Entry">
+    <ECProperty propertyName="Name" typeName="string"/>
+    <ECProperty propertyName="Count" typeName="int"/>
+  </ECStructClass>
+  <ECEntityClass typeName="RichMulti">
+    <BaseClass>bis:ElementMultiAspect</BaseClass>
+    <ECProperty propertyName="Value" typeName="string"/>
+    <ECProperty propertyName="Location" typeName="point3d"/>
+    <ECProperty propertyName="Offset" typeName="point2d"/>
+    <ECProperty propertyName="Stamp" typeName="dateTime"/>
+    <ECProperty propertyName="Ratio" typeName="double"/>
+    <ECProperty propertyName="Flag" typeName="boolean"/>
+    <ECProperty propertyName="Big" typeName="long"/>
+    <ECProperty propertyName="Data" typeName="binary"/>
+    <ECArrayProperty propertyName="Tags" typeName="string"/>
+    <ECStructArrayProperty propertyName="Entries" typeName="Entry"/>
+    <ECNavigationProperty propertyName="Ref" relationshipName="RichMultiRefersToElement" direction="forward"/>
+  </ECEntityClass>
+  <ECEntityClass typeName="RichUnique">
+    <BaseClass>bis:ElementUniqueAspect</BaseClass>
+    <ECProperty propertyName="Value" typeName="string"/>
+    <ECProperty propertyName="Location" typeName="point3d"/>
+    <ECProperty propertyName="Stamp" typeName="dateTime"/>
+    <ECStructArrayProperty propertyName="Entries" typeName="Entry"/>
+    <ECNavigationProperty propertyName="Ref" relationshipName="RichUniqueRefersToElement" direction="forward"/>
+  </ECEntityClass>
+  <ECRelationshipClass typeName="RichMultiRefersToElement" strength="referencing" modifier="Sealed">
+    <Source multiplicity="(0..*)" roleLabel="refers to" polymorphic="false">
+      <Class class="RichMulti"/>
+    </Source>
+    <Target multiplicity="(0..1)" roleLabel="is referenced by" polymorphic="true">
+      <Class class="bis:Element"/>
+    </Target>
+  </ECRelationshipClass>
+  <ECRelationshipClass typeName="RichUniqueRefersToElement" strength="referencing" modifier="Sealed">
+    <Source multiplicity="(0..*)" roleLabel="refers to" polymorphic="false">
+      <Class class="RichUnique"/>
+    </Source>
+    <Target multiplicity="(0..1)" roleLabel="is referenced by" polymorphic="true">
+      <Class class="bis:Element"/>
+    </Target>
+  </ECRelationshipClass>
 </ECSchema>`;
 
 class AspectCountingImporter extends CountingIModelImporter {
@@ -303,6 +345,113 @@ describe("ElementAspect reconciliation", () => {
     expect(
       second.targetOwners.map((id) => readAspects(targetDb, id))
     ).to.deep.equal(before);
+  });
+
+  it("does not write aspects with rich property types when reruns read them from the batch or the target", async () => {
+    const richMulti = `${schemaName}:RichMulti`;
+    const richUnique = `${schemaName}:RichUnique`;
+    withEditTxn(sourceDb, "insert rich aspects", (txn) => {
+      const shared = {
+        location: { x: 1.5, y: -2.25, z: 3 },
+        stamp: "2024-05-06T07:08:09.123",
+        entries: [
+          { name: "a", count: 1 },
+          { name: "b", count: 2 },
+        ],
+      };
+      for (const value of ["rich-1", "rich-2"]) {
+        txn.insertAspect({
+          ...shared,
+          classFullName: richMulti,
+          element: new ElementOwnsMultiAspects(owners[0]),
+          value,
+          offset: { x: 0.1, y: 0.2 },
+          ratio: 1 / 3,
+          flag: true,
+          big: 2 ** 40,
+          data: new Uint8Array([1, 2, 3]),
+          tags: ["x", "y"],
+          // Navigation properties are remapped to the target element.
+          ref: {
+            id: owners[1],
+            relClassName: `${schemaName}:RichMultiRefersToElement`,
+          },
+        } as ElementAspectProps);
+      }
+      txn.insertAspect({
+        ...shared,
+        classFullName: richUnique,
+        element: new ElementOwnsUniqueAspect(owners[0]),
+        value: "rich-unique",
+        ref: {
+          id: owners[2],
+          relClassName: `${schemaName}:RichUniqueRefersToElement`,
+        },
+      } as ElementAspectProps);
+      txn.insertAspect({
+        classFullName: ExternalSourceAspect.classFullName,
+        element: new ElementOwnsExternalSourceAspects(owners[0]),
+        scope: { id: owners[1] },
+        kind: ExternalSourceAspect.Kind.Element,
+        identifier: "external-1",
+        version: "1.0",
+        checksum: "abc",
+        jsonProperties: JSON.stringify({ b: 1, a: [1, 2], c: { d: "e" } }),
+      } as ExternalSourceAspectProps);
+    });
+    // Clones the source ExternalSourceAspect so its JSON properties are compared too.
+    const options: IModelTransformOptions = { includeSourceProvenance: true };
+    const first = await transform(undefined, options);
+    const targetOwner = first.targetOwners[0];
+    const refIds = targetDb.elements
+      .getAspects(targetOwner)
+      .filter((aspect) =>
+        [richMulti, richUnique].includes(aspect.classFullName)
+      )
+      .map(
+        (aspect) =>
+          (aspect.toJSON() as ElementAspectProps & { ref: { id: Id64String } })
+            .ref.id
+      )
+      .sort();
+    expect(refIds).to.deep.equal(
+      [
+        first.targetOwners[1],
+        first.targetOwners[1],
+        first.targetOwners[2],
+      ].sort()
+    );
+    expect(
+      targetDb.elements
+        .getAspects(targetOwner, ExternalSourceAspect.classFullName)
+        .filter(
+          (aspect) =>
+            (aspect as ExternalSourceAspect).identifier === "external-1"
+        )
+    ).to.have.length(1);
+    const readTargetOwner = () =>
+      targetDb.elements
+        .getAspects(targetOwner)
+        .filter((aspect) => aspect.classFullName !== uniqueA)
+        .map((aspect) => aspect.toJSON());
+    const before = readTargetOwner();
+
+    // A fresh batch compares against aspects loaded with queryAspects.
+    const second = await transform(undefined, options);
+    expectAspectWrites(second.importer, 0, 0, 0);
+
+    // Updating the owner's UniqueA aspect sends its later reads to getAspects.
+    withEditTxn(sourceDb, "change unique aspect", (txn) => {
+      txn.updateAspect({
+        ...sourceDb.elements.getAspect(sourceAspectIds["o0-unique"]).toJSON(),
+        value: "o0-unique-changed",
+      } as ElementAspectProps);
+    });
+    const reads = spyOnTargetReads();
+    const third = await transform(undefined, options);
+    expect(reads.stop().owners).to.include(targetOwner);
+    expectAspectWrites(third.importer, 0, 1, 0);
+    expect(readTargetOwner()).to.deep.equal(before);
   });
 
   it("applies only changed, added, and removed source aspects", async () => {

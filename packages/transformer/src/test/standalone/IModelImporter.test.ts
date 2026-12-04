@@ -269,6 +269,10 @@ describe("IModelImporter", () => {
 
       const getAspects = vi.spyOn(targetDb.elements, "getAspects");
       await cleanup.collect(new Set([elementId]), new Set<string>());
+      // Collecting again before the batch completes would skip its deletions.
+      await expect(
+        cleanup.collect(new Set([elementId]), new Set<string>())
+      ).rejects.toThrow("already active");
 
       // The first reads come from the batch's loaded aspects.
       const [firstMultiId] = await importer.importElementMultiAspects([
@@ -293,6 +297,9 @@ describe("IModelImporter", () => {
 
       await cleanup.deleteUnretained();
       expect(cleanup.getAspects(elementId, multi)).to.equal(undefined);
+      // A completed batch allows the next one.
+      await cleanup.collect(new Set([elementId]), new Set<string>());
+      cleanup.discard();
       editTxn.end();
 
       const values = targetDb.elements
