@@ -134,14 +134,9 @@ Each owner batch is reconciled in three steps: cleanup records the target aspect
 
 ### Transformer provenance
 
-- Transformer provenance means the current target scope element's `Scope` `ExternalSourceAspect`, and `Element` and `Relationship` aspects scoped to a target scope element: any element that owns a `Scope` aspect, not just the current one.
-- An element shared by several target scopes, such as one source imported in parts or two sources matched by Code, carries each scope's provenance, and a transformation into one scope must keep the others'.
-- A `Scope` aspect on any other element isn't provenance. With `includeSourceProvenance`, a source that was itself a transformation target carries `Scope` aspects on ordinary elements, and the target's copies are reconciled like any other aspect.
-- When `includeSourceProvenance` is set, other cloned source `ExternalSourceAspect`s are reconciled like any other aspect, even if their scope maps to the target scope element.
-- Cloned `Element` and `Relationship` provenance from another transformation, such as the source's own imports, looks exactly like another target scope's provenance:
-  - The importer reuses such an aspect only for a source aspect with the same kind, scope, and identifier.
-  - Cleanup never deletes it, so a cloned provenance aspect that the source later deletes stays in the target.
-  - A cloned aspect that has the same kind, scope, and owner as the current scope's provenance can't be told apart from it, so the importer doesn't match it and each run inserts another copy.
+- Transformer provenance means any `ExternalSourceAspect` owned by or scoped to the current target scope element.
+- When `includeSourceProvenance` is set, other cloned source `ExternalSourceAspect`s, including provenance from other scopes, are reconciled like any other aspect, so they follow the source.
+- A cloned source aspect scoped to the target scope element can't be told apart from transformer provenance, so the importer doesn't reuse it and each run inserts another copy.
 
 ### Batch reads
 

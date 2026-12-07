@@ -16,7 +16,7 @@ import {
   Subject,
   withEditTxn,
 } from "@itwin/core-backend";
-import { Guid, Id64String } from "@itwin/core-bentley";
+import { Id64String } from "@itwin/core-bentley";
 import {
   ElementAspectProps,
   ExternalSourceAspectProps,
@@ -876,60 +876,21 @@ describe("ElementAspect reconciliation", () => {
     expectAspectWrites(rerun.importer, 0, 0, 0);
   });
 
-  it("reuses source ExternalSourceAspects whose scope maps to the target scope", async () => {
-    // These source aspects are scoped to the root Subject, which is also the
-    // default target scope, but they are not transformer provenance.
-    withEditTxn(sourceDb, "insert source provenance", (txn) => {
-      for (const identifier of ["doc-1", "doc-2"]) {
-        txn.insertAspect({
-          classFullName: ExternalSourceAspect.classFullName,
-          element: new ElementOwnsExternalSourceAspects(owners[0]),
-          scope: { id: IModel.rootSubjectId },
-          identifier,
-          kind: "Document",
-        } as ExternalSourceAspectProps);
-      }
-    });
-    const readEsas = (targetOwner: Id64String) =>
-      (
-        targetDb.elements.getAspects(
-          targetOwner,
-          ExternalSourceAspect.classFullName
-        ) as ExternalSourceAspect[]
-      )
-        .map(({ id, kind, identifier }) => ({ id, kind, identifier }))
-        .sort((a, b) => a.id.localeCompare(b.id));
-    const options = {
-      includeSourceProvenance: true,
-      forceExternalSourceAspectProvenance: true,
-    };
-
-    const first = await transform(undefined, options);
-    const before = readEsas(first.targetOwners[0]);
-    expect(before.map(({ kind }) => kind).sort()).to.deep.equal([
-      "Document",
-      "Document",
-      ExternalSourceAspect.Kind.Element,
-    ]);
-
-    const second = await transform(undefined, options);
-    expectAspectWrites(second.importer, 0, 0, 0);
-    expect(readEsas(second.targetOwners[0])).to.deep.equal(before);
-  });
-
   it("pairs changed source ExternalSourceAspects by kind, scope, and identifier", async () => {
-    const [doc1, doc2] = withEditTxn(sourceDb, "insert documents", (txn) =>
-      ["doc-1", "doc-2"].map((identifier) =>
+    const [doc1, doc2] = withEditTxn(sourceDb, "insert documents", (txn) => {
+      // ExternalSourceAspects scoped to the target scope are the transformer's own provenance.
+      const scope = Subject.insert(txn, IModel.rootSubjectId, "Documents");
+      return ["doc-1", "doc-2"].map((identifier) =>
         txn.insertAspect({
           classFullName: ExternalSourceAspect.classFullName,
           element: new ElementOwnsExternalSourceAspects(owners[0]),
-          scope: { id: IModel.rootSubjectId },
+          scope: { id: scope },
           identifier,
           kind: "Document",
           version: "1",
         } as ExternalSourceAspectProps)
-      )
-    );
+      );
+    });
     const documentIds = (targetOwner: Id64String) =>
       Object.fromEntries(
         (
@@ -964,63 +925,13 @@ describe("ElementAspect reconciliation", () => {
     });
   });
 
-  it("keeps element provenance of other target scopes on a shared element", async () => {
-    // Without a FederationGuid, the owner's provenance is an Element
-    // ExternalSourceAspect scoped to each target scope that imports it. Importing
-    // the same source under two scopes maps both to one target element.
-    withEditTxn(sourceDb, "drop FederationGuid", (txn) =>
-      txn.updateElement({
-        ...sourceDb.elements.getElementProps(owners[0]),
-        federationGuid: Guid.empty,
-      })
-    );
-    const [scope1, scope2] = withEditTxn(targetDb, "insert scopes", (txn) => [
-      Subject.insert(txn, IModel.rootSubjectId, "Scope1"),
-      Subject.insert(txn, IModel.rootSubjectId, "Scope2"),
-    ]);
-    const options = (targetScopeElementId: Id64String) => ({
-      includeSourceProvenance: true,
-      targetScopeElementId,
-    });
-    const elementProvenanceScopes = (targetOwner: Id64String) =>
-      (
-        targetDb.elements.getAspects(
-          targetOwner,
-          ExternalSourceAspect.classFullName
-        ) as ExternalSourceAspect[]
-      )
-        .filter((a) => a.kind === ExternalSourceAspect.Kind.Element)
-        .map((a) => a.scope?.id)
-        .sort();
-
-    const first = await transform(undefined, options(scope1));
-    const second = await transform(undefined, options(scope2));
-    expect(second.targetOwners[0]).to.equal(first.targetOwners[0]);
-    expect(elementProvenanceScopes(first.targetOwners[0])).to.deep.equal(
-      [scope1, scope2].sort()
-    );
-
-    const rerun = await transform(undefined, options(scope1));
-    expectAspectWrites(rerun.importer, 0, 0, 0);
-    expect(elementProvenanceScopes(first.targetOwners[0])).to.deep.equal(
-      [scope1, scope2].sort()
-    );
-    expectTargetMatchesSource(rerun.targetOwners);
-  });
-
-  it("reuses element provenance cloned from another transformation's scope", async () => {
+  it("follows the source for element provenance cloned from another transformation's scope", async () => {
     // The source got owners[0] by its own transformation into a scope Subject,
-    // so it has that scope's Scope and Element ExternalSourceAspects. Cloned
-    // into the target, they look like provenance of another target scope.
+    // so it has an Element ExternalSourceAspect scoped to it. Only the current
+    // target scope's provenance is the transformer's own, so the clone follows
+    // the source.
     withEditTxn(sourceDb, "clone upstream provenance", (txn) => {
       const scope = Subject.insert(txn, IModel.rootSubjectId, "Upstream");
-      txn.insertAspect({
-        classFullName: ExternalSourceAspect.classFullName,
-        element: new ElementOwnsExternalSourceAspects(scope),
-        scope: { id: IModel.rootSubjectId },
-        identifier: Guid.createValue(),
-        kind: ExternalSourceAspect.Kind.Scope,
-      } as ExternalSourceAspectProps);
       txn.insertAspect({
         classFullName: ExternalSourceAspect.classFullName,
         element: new ElementOwnsExternalSourceAspects(owners[0]),
@@ -1051,8 +962,6 @@ describe("ElementAspect reconciliation", () => {
     expectAspectWrites(second.importer, 0, 0, 0);
     expect(upstreamProvenance(second.targetOwners[0]).length).to.equal(1);
 
-    // Cleanup never deletes provenance, so the target keeps cloned provenance
-    // that the source deletes.
     withEditTxn(sourceDb, "delete upstream provenance", (txn) => {
       for (const aspect of sourceDb.elements.getAspects(
         owners[0],
@@ -1062,105 +971,8 @@ describe("ElementAspect reconciliation", () => {
           txn.deleteAspect(aspect.id);
     });
     const third = await transform(undefined, options);
-    expectAspectWrites(third.importer, 0, 0, 0);
-    expect(upstreamProvenance(third.targetOwners[0]).length).to.equal(1);
-  });
-
-  describe("Scope ExternalSourceAspects cloned from the source", () => {
-    // A source that was itself a transformation target carries Scope aspects on
-    // ordinary elements. Only the current target scope's Scope aspect is the
-    // transformer's own, so cloned ones follow the source.
-    const options = { includeSourceProvenance: true };
-
-    function insertScopeAspect(identifier: string): Id64String {
-      return withEditTxn(sourceDb, "insert Scope aspect", (txn) =>
-        txn.insertAspect({
-          classFullName: ExternalSourceAspect.classFullName,
-          element: new ElementOwnsExternalSourceAspects(owners[0]),
-          scope: { id: IModel.rootSubjectId },
-          identifier,
-          kind: ExternalSourceAspect.Kind.Scope,
-        } as ExternalSourceAspectProps)
-      );
-    }
-
-    const scopeAspects = (targetOwner: Id64String) =>
-      (
-        targetDb.elements.getAspects(
-          targetOwner,
-          ExternalSourceAspect.classFullName
-        ) as ExternalSourceAspect[]
-      )
-        .filter((a) => a.kind === ExternalSourceAspect.Kind.Scope)
-        .map(({ scope, identifier }) => ({ scope: scope?.id, identifier }));
-
-    it("follows the source when it replaces a cloned Scope aspect", async () => {
-      const firstId = insertScopeAspect("First aspect");
-      const first = await transform(undefined, options);
-      expect(scopeAspects(first.targetOwners[0])).to.deep.equal([
-        { scope: IModel.rootSubjectId, identifier: "First aspect" },
-      ]);
-
-      withEditTxn(sourceDb, "delete Scope aspect", (txn) =>
-        txn.deleteAspect(firstId)
-      );
-      insertScopeAspect("Second aspect");
-      const second = await transform(undefined, options);
-      expect(scopeAspects(second.targetOwners[0])).to.deep.equal([
-        { scope: IModel.rootSubjectId, identifier: "Second aspect" },
-      ]);
-    });
-
-    it("follows the source when it changes a cloned Scope aspect's identifier", async () => {
-      const aspectId = insertScopeAspect("Old identifier");
-      await transform(undefined, options);
-
-      withEditTxn(sourceDb, "change Scope aspect identifier", (txn) =>
-        txn.updateAspect({
-          ...sourceDb.elements.getAspect(aspectId).toJSON(),
-          identifier: "New identifier",
-        } as ExternalSourceAspectProps)
-      );
-      const second = await transform(undefined, options);
-      expectAspectWrites(second.importer, 1, 0, 1);
-      expect(scopeAspects(second.targetOwners[0])).to.deep.equal([
-        { scope: IModel.rootSubjectId, identifier: "New identifier" },
-      ]);
-    });
-
-    it("updates the file copy of a cloned Scope aspect whose scope is remapped", async () => {
-      // The target starts as a file copy of the source, and the source root
-      // Subject maps to another Subject, so the cloned aspect's scope no longer
-      // matches the file copy's.
-      insertScopeAspect("The coolest aspect");
-      targetDb.close();
-      targetDb = SnapshotDb.createFrom(
-        sourceDb,
-        IModelTransformerTestUtils.prepareOutputFile(
-          "ElementAspectReconciliation",
-          "ScopeAspectFileCopy-Target.bim"
-        )
-      );
-      const channel = withEditTxn(targetDb, "insert channel", (txn) =>
-        Subject.insert(txn, IModel.rootSubjectId, "Channel")
-      );
-      const intoChannel = async (transformer: IModelTransformer) => {
-        transformer.context.remapElement(IModel.rootSubjectId, channel);
-        await transformer.process();
-      };
-
-      const first = await transform(intoChannel, options);
-      expect(first.targetOwners[0]).to.equal(owners[0]);
-      expect(scopeAspects(owners[0])).to.deep.equal([
-        { scope: channel, identifier: "The coolest aspect" },
-      ]);
-
-      const second = await transform(intoChannel, options);
-      expectAspectWrites(second.importer, 0, 0, 0);
-      expect(scopeAspects(owners[0])).to.deep.equal([
-        { scope: channel, identifier: "The coolest aspect" },
-      ]);
-    });
+    expectAspectWrites(third.importer, 0, 0, 1);
+    expect(upstreamProvenance(third.targetOwners[0]).length).to.equal(0);
   });
 
   it("deletes target aspects of classes that became empty in the source", async () => {

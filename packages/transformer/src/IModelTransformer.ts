@@ -103,8 +103,6 @@ import { SyncTypeResolver } from "./SyncTypeResolver.js";
 import {
   isTransformerProvenanceAspect,
   ProvenanceManager,
-  queryTargetScopeElementIds,
-  sourceProvenanceMatchFilter,
 } from "./ProvenanceManager.js";
 import { DeletionTargetResolver } from "./DeletionTargetLookups.js";
 import {
@@ -2050,16 +2048,11 @@ export class IModelTransformer extends IModelExportHandler {
     }
 
     const cleanup = this.importer.elementAspectCleanup;
-    const targetScopeElementIds = this.getTargetScopeElementIds();
     await cleanup.collect(
       targetElementIds,
       excludedElementAspectClassFullNames,
       (aspect) =>
-        isTransformerProvenanceAspect(
-          aspect,
-          targetScopeElementIds,
-          this.targetScopeElementId
-        )
+        isTransformerProvenanceAspect(aspect, this.targetScopeElementId)
     );
     return async (exported) => {
       if (exported) await cleanup.deleteUnretained();
@@ -2098,31 +2091,21 @@ export class IModelTransformer extends IModelExportHandler {
         this._partiallyCommittedAspectIds.add(a.id);
       }
     }
-    const targetAspectProps = await Promise.all(targetAspectPropsArray);
     const targetIds = await this.importer.importElementMultiAspects(
-      targetAspectProps,
-      this._options.includeSourceProvenance
-        ? sourceProvenanceMatchFilter(
-            targetAspectProps,
-            this.getTargetScopeElementIds(),
-            this.targetScopeElementId
-          )
-        : undefined
+      await Promise.all(targetAspectPropsArray),
+      (a) => {
+        const isExternalSourceAspectFromTransformer =
+          a instanceof ExternalSourceAspect &&
+          a.scope?.id === this.targetScopeElementId;
+        return (
+          !this._options.includeSourceProvenance ||
+          !isExternalSourceAspectFromTransformer
+        );
+      }
     );
     for (let i = 0; i < targetIds.length; ++i) {
       this.context.remapElementAspect(sourceAspects[i].id, targetIds[i]);
     }
-  }
-
-  private _targetScopeElementIds?: ReadonlySet<Id64String>;
-
-  /** The target scope elements, including the current one. Read by [[initialize]], after the current scope's provenance exists. */
-  private getTargetScopeElementIds(): ReadonlySet<Id64String> {
-    assert(
-      this._targetScopeElementIds !== undefined,
-      "initialize() reads the target scope elements"
-    );
-    return this._targetScopeElementIds;
   }
 
   /** Transform the specified sourceElementAspect into ElementAspectProps for the target iModel.
@@ -2264,9 +2247,6 @@ export class IModelTransformer extends IModelExportHandler {
     this.assertEditTxnActive();
 
     await this.initScopeProvenance();
-    this._targetScopeElementIds = await queryTargetScopeElementIds(
-      this.targetDb
-    );
 
     await this._tryInitChangesetData(this._options.argsForProcessChanges);
     await this._cloneContext.initialize();

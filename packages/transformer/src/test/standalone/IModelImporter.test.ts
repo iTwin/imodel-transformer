@@ -559,12 +559,7 @@ describe("IModelImporter", () => {
       await importer.elementAspectCleanup.collect(
         new Set([elementId, provenanceScopeId]),
         new Set(["TestDeleteAspectsSchema:TestUniqueAspect"]),
-        (aspect) =>
-          isTransformerProvenanceAspect(
-            aspect,
-            new Set([provenanceScopeId]),
-            provenanceScopeId
-          )
+        (aspect) => isTransformerProvenanceAspect(aspect, provenanceScopeId)
       );
       importer.elementAspectCleanup.retain(aspectIds.retained);
       await importer.elementAspectCleanup.deleteUnretained();
@@ -589,12 +584,11 @@ describe("IModelImporter", () => {
       expect(hasAspect(aspectIds.nonProvenance)).to.be.false;
       expect(hasAspect(aspectIds.provenance)).to.be.true;
       expect(hasAspect(aspectIds.scopeOwned)).to.be.true;
-      // Only element, relationship, and scope provenance kinds are preserved.
-      expect(hasAspect(aspectIds.scopedDocument)).to.be.false;
-      expect(importer.deletedAspectCount).to.equal(4);
-      expect(importer.deletedExternalSourceIdentifiers.sort()).to.deep.equal([
+      // Every ExternalSourceAspect scoped to the target scope is preserved, whatever its kind.
+      expect(hasAspect(aspectIds.scopedDocument)).to.be.true;
+      expect(importer.deletedAspectCount).to.equal(3);
+      expect(importer.deletedExternalSourceIdentifiers).to.deep.equal([
         "replaceable",
-        "scoped-document",
       ]);
       editTxn.end();
     } finally {
