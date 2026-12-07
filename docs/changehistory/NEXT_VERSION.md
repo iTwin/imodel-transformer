@@ -2,13 +2,24 @@
 
 ## Unchanged ElementAspects are no longer rewritten
 
-Full, change, and subset transforms no longer delete and reinsert every replaceable ElementAspect of each accepted owner. The importer now keeps target aspects whose properties match a source aspect of the same class on the same owner, updates changed unique aspects and ExternalSourceAspects in place, and deletes target aspects that no longer have a source counterpart. That includes aspects removed from the source and aspect classes that became empty for an owner. Multi-aspects of a class match target aspects with the same property values, in any order, so removing, adding, or reordering source multi-aspects doesn't rewrite the others. Other changed multi-aspects have no identity to pair them by, so they are replaced, which avoids moving values between aspects of a class with a unique index. A rerun with no source changes writes no aspects, and unchanged aspects keep their target IDs. The exception is a unique aspect or ExternalSourceAspect with a value for a property that only the target schema has: each rerun updates it, keeping its ID and that value. Another multi-aspect with such a value is replaced once, which drops the value. Aspects that a source schema change moves to another class get new target IDs once.
+Full, change, and subset transforms no longer delete and reinsert every replaceable ElementAspect of each accepted owner. The importer reconciles each owner's target aspects with its source aspects:
 
-When elements from two source iModels map to the same target element, such as a `SpatialCategory` matched by its code, each transformation reconciles that element's aspects against its own source's aspects only. A full transform from one source therefore deletes the aspects the other source added, and a source with no aspects on that element deletes all of them except aspects of excluded classes and transformer provenance. Change processing does the same when the changes include that source element or its aspects.
+- Target aspects whose properties match a source aspect of the same class on the same owner are kept. Multi-aspects match in any order, so removing, adding, or reordering source multi-aspects doesn't rewrite the others.
+- Changed unique aspects and changed `ExternalSourceAspect`s are updated in place and keep their IDs.
+- Other changed multi-aspects have no identity to pair them by, so they're replaced and get new IDs. This avoids moving values between aspects of a class with a unique index.
+- Target aspects with no source counterpart are deleted, including aspects removed from the source and aspect classes that became empty for an owner.
+
+A rerun with no source changes writes no aspects, and unchanged aspects keep their target IDs, except:
+
+- A unique aspect or `ExternalSourceAspect` with a value for a property only the target schema has is updated on every rerun. It keeps its ID and that value.
+- Any other multi-aspect with such a value is replaced once, which drops the value.
+- Aspects that a source schema change moves to another class get new target IDs once.
+
+When elements from two source iModels map to the same target element, such as a `SpatialCategory` matched by its code, each transformation reconciles that element's aspects against its own source's aspects only. A full transform from one source therefore deletes the aspects the other source added, and a source with no aspects on that element deletes all of them except aspects of excluded classes and the current target scope's provenance. Provenance that another target scope wrote on that element is also deleted, as before this release. Change processing does the same when the changes include that source element or its aspects.
 
 `IModelImporter.onInsertElementAspect`, `onUpdateElementAspect`, and `onDeleteElementAspect` now run only for actual inserts, updates, and deletes. Code that counted these hooks during a rerun will see fewer calls.
 
-`IModelImporter.importElementUniqueAspect` and `importElementMultiAspects` now match existing target aspects of the exact class only. Code that calls them directly may see different results; see [Direct `IModelImporter` aspect calls match the exact class](#direct-imodelimporter-aspect-calls-match-the-exact-class).
+`IModelImporter.importElementUniqueAspect` and `importElementMultiAspects` now match existing target aspects of the exact class only, and `importElementMultiAspects` replaces changed multi-aspects, other than `ExternalSourceAspect`s, instead of updating them by position. Code that calls them directly may see different results; see [Direct `IModelImporter` aspect calls](#direct-imodelimporter-aspect-calls).
 
 See [Processing ElementAspects](../learning/transformer/element-aspect-processing.md) for details.
 
@@ -642,15 +653,18 @@ changedInstanceIds.addCustomAspectChange(
 
 For the processing entry points, Exporter/Transformer/Importer boundaries, workflow diagram, filtering, batching, and custom-change examples, see the [Processing ElementAspects learning guide](../learning/transformer/element-aspect-processing.md).
 
-### Direct `IModelImporter` aspect calls match the exact class
+### Direct `IModelImporter` aspect calls
 
-`IModelImporter.importElementUniqueAspect` and `importElementMultiAspects` read existing target aspects with `getAspects`, which also returns aspects of derived classes. Before this release, the importer used those derived-class aspects as matches. That could overwrite a derived-class aspect with base-class properties, or delete it as a surplus aspect. The importer now matches, updates, and deletes only existing aspects of exactly the class named by `classFullName`.
+`IModelImporter.importElementUniqueAspect` and `importElementMultiAspects` now match by exact class and replace changed multi-aspects, other than `ExternalSourceAspect`s, instead of updating them by position.
 
-| Call                                                                                                             | Before                                                                                                                                                    | Now                                                                                                         |
-| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `importElementUniqueAspect` for class `A` when the owner has a unique aspect of derived class `B`                | Treated the `B` aspect as the match and returned its ID. If properties differed, called `onUpdateElementAspect` with the `B` aspect ID and the `A` props. | Deletes the `B` aspect through `onDeleteElementAspect`, then inserts the `A` aspect and returns its new ID. |
-| `importElementUniqueAspect` for class `B` when the owner has a unique aspect of base class `A`                   | Inserted `B`, leaving both aspects.                                                                                                                       | Deletes the `A` aspect through `onDeleteElementAspect`, then inserts the `B` aspect.                        |
-| `importElementMultiAspects` with aspects of class `A` when the owner also has multi-aspects of derived class `B` | Matched `A` and `B` target aspects in order, so a `B` aspect could be updated with `A` properties or deleted as surplus.                                  | Matches only `A` target aspects. `B` aspects are changed only by props whose `classFullName` is `B`.        |
+They read existing target aspects with `getAspects`, which also returns aspects of derived classes. Before this release, the importer used those derived-class aspects as matches. That could overwrite a derived-class aspect with base-class properties, or delete it as a surplus aspect. The importer now matches, updates, and deletes only existing aspects of exactly the class named by `classFullName`.
+
+| Call                                                                                                             | Before                                                                                                                                                    | Now                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `importElementUniqueAspect` for class `A` when the owner has a unique aspect of derived class `B`                | Treated the `B` aspect as the match and returned its ID. If properties differed, called `onUpdateElementAspect` with the `B` aspect ID and the `A` props. | Deletes the `B` aspect through `onDeleteElementAspect`, then inserts the `A` aspect and returns its new ID.                                             |
+| `importElementUniqueAspect` for class `B` when the owner has a unique aspect of base class `A`                   | Inserted `B`, leaving both aspects.                                                                                                                       | Deletes the `A` aspect through `onDeleteElementAspect`, then inserts the `B` aspect.                                                                    |
+| `importElementMultiAspects` with aspects of class `A` when the owner also has multi-aspects of derived class `B` | Matched `A` and `B` target aspects in order, so a `B` aspect could be updated with `A` properties or deleted as surplus.                                  | Matches only `A` target aspects. `B` aspects are changed only by props whose `classFullName` is `B`.                                                    |
+| `importElementMultiAspects` where an aspect that isn't an `ExternalSourceAspect` changed                         | Updated the target aspect at the same position in place, so it kept its ID.                                                                               | Deletes the unmatched target aspect through `onDeleteElementAspect` and inserts the changed one with a new ID. Unchanged aspects are kept in any order. |
 
 The unique-aspect deletion happens because iModel unique-aspect writes treat a class and its base or derived classes as one slot for an element. Inserting `A` replaces an existing `B`, and deleting `A` also deletes `B`. Deleting the related aspect first runs your deletion hook and keeps later deletes from removing the new aspect.
 
@@ -659,5 +673,6 @@ To migrate code that calls these methods directly:
 - Pass each aspect with its concrete `classFullName`. Props read from an iModel with `getAspects` or `getAspect` already have it.
 - If you relied on a base-class `importElementMultiAspects` call deleting derived-class aspects, include those aspects in the call under their own class, or delete them with `EditTxn.deleteAspect`.
 - If you track IDs returned by `importElementUniqueAspect`, expect a new ID when an owner's unique aspect changes between a base and a derived class, and expect `onDeleteElementAspect` to run for the aspect it replaces.
+- If you track IDs returned by `importElementMultiAspects`, expect a new ID when a multi-aspect other than an `ExternalSourceAspect` changes, and expect `onDeleteElementAspect` to run for the aspect it replaces.
 
 `IModelTransformer` already passes concrete classes, so transforms need no changes. See [Calling the importer directly](../learning/transformer/element-aspect-processing.md#calling-the-importer-directly).
