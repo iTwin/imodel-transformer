@@ -221,6 +221,8 @@ These APIs have been removed:
 | the protected `IModelImporter.onDeleteRelationship(props)` hook                | the protected `onDeleteRelationships(props)` hook                           |
 | the protected `IModelExporter.exportRelationshipInstance(rel, isUpdate, fgs?)` | the protected `exportRelationshipInstances(relationships)`                  |
 
+The transformer no longer calls overrides of the removed methods. A subclass that still defines one compiles without error unless the method is marked `override`, and its custom behavior is silently skipped. Rename each override to its replacement. To have the compiler flag overrides of removed methods, mark overrides with `override` and enable `noImplicitOverride` in `tsconfig.json`.
+
 `importRelationships()` returns the target IDs in input order. An item with an invalid source or target ID gets `Id64.invalid`, as `importRelationship()` returned before.
 
 Move per-relationship logic into a loop and pass the batch to `super`:
