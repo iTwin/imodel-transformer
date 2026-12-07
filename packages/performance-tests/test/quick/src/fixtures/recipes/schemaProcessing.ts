@@ -114,6 +114,7 @@ export const schemaProcessingRecipe = defineFixtureRecipe<
         elements: { deletes: 0, inserts: 0, updates: 0 },
         relationships: { deletes: 0, inserts: 0, updates: 0 },
         geometryUpdates: 0,
+        direction: "forward",
         sourceChangesets: 0,
       },
     };

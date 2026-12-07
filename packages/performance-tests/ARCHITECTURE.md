@@ -42,6 +42,11 @@ The created `BenchmarkScenario` separates:
 The current `incremental-synchronization` scenario measures
 `IModelTransformer.process()` configured to process changes from a source
 `BriefcaseDb` into an existing target `BriefcaseDb`.
+The `reverse-synchronization` scenario measures `IModelTransformer.process()`
+configured to process changes from the fixture target, treated as a branch, back
+into the fixture source, treated as its master. Its fixture changes the target
+instead of the source; see
+[Reverse-synchronization run](#reverse-synchronization-run).
 The `standalone-full-transformation` scenario measures a full
 `IModelTransformer.process()` from a read-only `SnapshotDb` into a newly empty
 `SnapshotDb`. Its schema processing and output-shape digest are untimed. The digest
@@ -70,10 +75,14 @@ The current recipe controls:
 - The deterministic seed and scale.
 - Element, aspect, relationship, and geometry edits.
 - The number and ordering of pushed source changesets.
+- For reverse synchronization, edits to the target and the number of pushed
+  target changesets.
 - Optional JSON-serializable data needed by a later detached scenario.
 
 `createSeed()` builds the initial source seed. `applySourceChangesets()` applies
-the recipe's deterministic edits to an open source briefcase. The provider owns
+the recipe's deterministic edits to an open source briefcase. A reverse
+synchronization recipe also defines `applyTargetChangesets()`, which edits the
+open target briefcase after provenance is established. The provider owns
 the `IModelHost`, `HubMock`, briefcase, and filesystem lifecycle.
 
 #### Provider
@@ -94,7 +103,9 @@ iModelHub semantics. “Detached” means detached during scenario consumption, 
 that no Hub APIs were used to create the changesets.
 
 `liveHubProvider` performs the initial full transformation required by
-incremental synchronization once while building the artifact. Each sample copies
+incremental synchronization once while building the artifact. It then applies
+the recipe's source changesets, validates the source, and runs the recipe's
+optional `applyTargetChangesets()` before it captures both timelines. Each sample copies
 that artifact and restores the source and target hubs with the same iModel,
 briefcase, and changeset identities. A first-time schema or full-transform
 scenario uses `standaloneProvider`, whose target is created empty for every
@@ -115,7 +126,11 @@ Infrastructure derives the immutable `FixtureDescriptor` from that invocation.
 The descriptor does not contain database objects or authoring callbacks; it is
 the serializable artifact/report manifest used to choose and validate the
 recipe/provider combination. Its distribution comes from the typed parameters,
-while generator versions and the recipe hash are automatic.
+while generator versions and the recipe hash are automatic. The distribution's
+`operations.direction` says which iModel its operation counts change: `forward`
+for source changes, or `reverse` for target changes. A reverse distribution must
+count its `targetChangesets`, and its recipe must define
+`applyTargetChangesets()`; `configureFixture()` rejects any other combination.
 
 #### Catalog
 
@@ -335,6 +350,58 @@ relationships, and 3,000 geometric elements. Its eight changesets apply:
 These values are 25 deterministic repetitions of the recipe's balanced content
 unit.
 
+## Reverse-synchronization run
+
+The `reverse-synchronization` registration resolves these components:
+
+| Component | Selection                 |
+| --------- | ------------------------- |
+| Scenario  | `reverse-synchronization` |
+| Fixture   | `deletion-heavy-reverse`  |
+| Recipe    | `deletion-heavy-reverse`  |
+| Topology  | `source-and-empty-target` |
+| Provider  | `liveHubProvider`         |
+
+The scenario treats the fixture target as the branch and the fixture source as
+the master. Its distribution has the `reverse` direction, so its operation counts
+describe the target changes.
+
+The baseline fixture-artifact worker runs these steps once:
+
+1. `liveHubProvider` starts `HubMock`.
+2. The recipe creates the same source seed as `deletion-heavy-incremental`:
+   10,025 `Generic.PhysicalObject`s with FederationGuids, each with one unique
+   and one multi-aspect.
+3. The provider creates source and target iModels and opens their
+   `BriefcaseDb`s.
+4. The baseline transformer performs an initial full transformation, and the
+   provider pushes the target changeset containing synchronization provenance.
+5. The recipe applies no source changesets. Fixture validation checks the source
+   counts and that the source has no changesets.
+6. The recipe's `applyTargetChangesets()` runs a forward `process()` and
+   `updateSynchronizationVersion({ initializeReverseSyncVersion: true })`, which
+   records the provenance changeset as the branch's reverse synchronization
+   version, and pushes the result. The transformer also records this pushed
+   changeset as pending, so reverse synchronization skips it.
+7. It deletes 10,000 of the elements in one target changeset, pushes it, and
+   checks the target counts and changeset index.
+8. The provider captures both briefcases, version-zero seeds, and hub timelines,
+   including the two target changesets, then shuts down `HubMock`.
+
+For the warm-up and each measured sample:
+
+1. The provider validates and copies the shared artifact and restores a private
+   `HubMock` with the prepared master and branch briefcases.
+2. The scenario creates an `IModelTransformer` from the branch into the master,
+   with an edit transaction on each.
+3. `measure()` times only `IModelTransformer.process()`, which processes the
+   branch's deletions back into the master.
+4. `finish()` checks that the branch's scope provenance records the branch's
+   latest changeset as the reverse synchronization version, and that the master
+   and branch are semantically equal.
+5. The provider closes and deletes the sample briefcases and shuts down
+   `HubMock`.
+
 ## Standalone full-transformation lifecycle
 
 The `standalone-full-transformation` registration uses the
@@ -425,7 +492,7 @@ excluded from aggregate performance statistics.
 | `teardownMilliseconds`       | Scenario and provider sample cleanup                   |
 | `jobMilliseconds`            | Complete runner execution, used by the scenario budget |
 
-For `incremental-synchronization`, only `IModelTransformer.process()` is inside the measured region. Fixture generation, initial target transformation, provenance setup, validation, and cleanup remain outside it. The standalone full-transform scenario additionally places `processSchemas()` in untimed `prepare()`; target creation, edit-transaction setup, output-shape digest, and disposal remain outside the measured region. The `aspect-heavy-noop` scenario also runs its first full transform and records the initial target aspect IDs in `prepare()`; only the second `process()` is timed. The `aspect-heavy-process-changes` fixture provider performs the initial full transform, while its `prepare()` records target IDs and builds the custom updated-element set; only the second `processChanges()` is timed.
+For `incremental-synchronization`, only `IModelTransformer.process()` is inside the measured region. Fixture generation, initial target transformation, provenance setup, validation, and cleanup remain outside it. The same holds for `reverse-synchronization`, whose branch changes, including the reverse synchronization version setup, are part of fixture generation. The standalone full-transform scenario additionally places `processSchemas()` in untimed `prepare()`; target creation, edit-transaction setup, output-shape digest, and disposal remain outside the measured region. The `aspect-heavy-noop` scenario also runs its first full transform and records the initial target aspect IDs in `prepare()`; only the second `process()` is timed. The `aspect-heavy-process-changes` fixture provider performs the initial full transform, while its `prepare()` records target IDs and builds the custom updated-element set; only the second `processChanges()` is timed.
 
 ## Reporting and reliability
 

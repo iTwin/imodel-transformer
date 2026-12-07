@@ -136,6 +136,7 @@ function scanDistribution(
         deletes: sizes.deletedRelationships,
       },
       geometryUpdates: 0,
+      direction: "forward",
       sourceChangesets: parameters.changesets,
     },
   };
