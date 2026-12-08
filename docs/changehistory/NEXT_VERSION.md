@@ -25,6 +25,8 @@ See [Processing ElementAspects](../learning/transformer/element-aspect-processin
 
 ## Bulk ElementAspect writes
 
+This version requires iTwin.js 5.16 peer dependencies (`^5.16.0`), because it uses the bulk ElementAspect APIs added in 5.16.
+
 `IModelImporter` now batches ElementAspect writes with the bulk `EditTxn.insertAspects`, `updateAspects`, and `deleteAspects` APIs added in `@itwin/core-backend` 5.16. The inserts, updates, and deletes that reconciliation decides on, cleanup's deletes, and transformer provenance `ExternalSourceAspect` writes are queued while the exporter processes a batch of owner elements, then written with one call per operation. Each owner element is updated once per flush instead of once per aspect, so `Element.onUpdated` fires once for each owner. Updates are incremental, so properties that the transformer does not set, such as provenance `jsonProperties` and checksums, are kept.
 
 Subclasses that override `IModelImporter.onInsertElementAspect`, `onUpdateElementAspect`, or `onDeleteElementAspect` keep the per-aspect behavior so their overrides still see every aspect. See [Bulk writes](../learning/transformer/element-aspect-processing.md#bulk-writes).

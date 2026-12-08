@@ -1,6 +1,6 @@
 {
   "type": "minor",
-  "comment": "Write ElementAspects with the bulk EditTxn aspect APIs, updating each owner element once per batch instead of once per aspect",
+  "comment": "Write ElementAspects with the bulk EditTxn aspect APIs, updating each owner element once per batch instead of once per aspect. Requires iTwin.js 5.16 peer dependencies.",
   "packageName": "@itwin/imodel-transformer",
   "email": "DanRod1999@users.noreply.github.com",
   "dependentChangeType": "patch"
