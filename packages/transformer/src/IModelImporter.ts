@@ -21,6 +21,7 @@ import {
   ElementAspectProps,
   ElementProps,
   EntityProps,
+  ExternalSourceAspectProps,
   IModel,
   IModelError,
   ModelProps,
@@ -35,8 +36,10 @@ import {
   EditTxn,
   ElementAspect,
   ElementMultiAspect,
+  ElementUniqueAspect,
   Entity,
   EntityReferences,
+  ExternalSourceAspect,
   IModelDb,
   Relationship,
   RelationshipProps,
@@ -45,7 +48,12 @@ import {
 } from "@itwin/core-backend";
 import type { RelationshipPropsForDelete } from "./IModelTransformer.js";
 import { strict as assert } from "node:assert";
-import { ElementAspectCleanup } from "./ElementAspectCleanup.js";
+import {
+  ElementAspectCleanup,
+  externalSourceAspectKey,
+  isSameClass,
+  tryGetAspect,
+} from "./ElementAspectCleanup.js";
 import {
   EntityClass,
   PropertyType,
@@ -182,8 +190,10 @@ export class IModelImporter {
   }
 
   private readonly _elementAspectCleanup: ElementAspectCleanup;
+  /** Whether one target class is a base class of another, keyed by both lowercase class full names. */
+  private readonly _isBaseClassCache = new Map<string, boolean>();
 
-  /** Deletes replaceable ElementAspects through this importer's customized deletion callback.
+  /** Deletes replaceable ElementAspects that an owner batch did not reuse, through this importer's customized deletion callback.
    * @internal
    */
   public get elementAspectCleanup(): ElementAspectCleanup {
@@ -697,27 +707,130 @@ export class IModelImporter {
     return `${elementProps.classFullName} ${namePiece}[${elementProps.id}]`;
   }
 
-  /** Import an ElementUniqueAspect into the target iModel. */
+  /** Import an ElementUniqueAspect into the target iModel.
+   * @note Only an existing aspect of exactly `aspectProps.classFullName` on the owner is reused, and it is updated only when its properties differ.
+   * iModel unique-aspect writes treat base and derived classes as one slot: inserting replaces an aspect of a derived class, and deleting an aspect of a base class can also delete derived ones (it does before iTwin.js 5.16).
+   * So if there is no exact match, the owner's unique aspects of a base or derived class are deleted through [[onDeleteElementAspect]] before the aspect is inserted.
+   * If there is one, base-class aspects that the transformer would delete after the owner's aspects are imported are deleted first, and the aspect is inserted again if that deleted it too.
+   * @returns the ID of the reused or inserted aspect
+   */
   public async importElementUniqueAspect(
     aspectProps: ElementAspectProps
   ): Promise<Id64String> {
-    const aspects: ElementAspect[] = this.targetDb.elements.getAspects(
-      aspectProps.element.id,
-      aspectProps.classFullName
+    const elementId = aspectProps.element.id;
+    const uniqueAspects =
+      this._elementAspectCleanup
+        .getAspects(elementId)
+        ?.filter((aspect) => aspect instanceof ElementUniqueAspect) ??
+      this.targetDb.elements.getAspects(
+        elementId,
+        ElementUniqueAspect.classFullName
+      );
+    const existing = uniqueAspects.find((aspect) =>
+      isSameClass(aspect, aspectProps.classFullName)
     );
-    if (aspects.length === 0) {
+    const related = uniqueAspects.filter(
+      (aspect) =>
+        !isSameClass(aspect, aspectProps.classFullName) &&
+        this.areRelatedClasses(aspect.classFullName, aspectProps.classFullName)
+    );
+    if (existing === undefined) {
+      // Delete related aspects first so deletion hooks run and later deletions
+      // cannot remove the new aspect.
+      await this.deleteRelatedUniqueAspects(related);
       return this.onInsertElementAspect(aspectProps);
-    } else if (hasEntityChanged(aspects[0], aspectProps)) {
-      aspectProps.id = aspects[0].id;
+    }
+    this._elementAspectCleanup.retain(existing.id);
+    // Deleting a base-class aspect after the import could also delete the
+    // matched aspect, so delete it now. Derived-class aspects can be left for
+    // the cleanup because deleting them doesn't affect a base class.
+    const doomedBases = related.filter(
+      (aspect) =>
+        this._elementAspectCleanup.isCandidate(aspect.id) &&
+        this.isBaseClassOf(aspect.classFullName, aspectProps.classFullName)
+    );
+    if (doomedBases.length > 0) {
+      await this.deleteRelatedUniqueAspects(doomedBases);
+      if (tryGetAspect(this.targetDb, existing.id) === undefined)
+        return this.onInsertElementAspect(aspectProps);
+    }
+    if (hasEntityChanged(existing, aspectProps)) {
+      aspectProps.id = existing.id;
       await this.onUpdateElementAspect(aspectProps);
     }
-    return aspects[0].id;
+    return existing.id;
+  }
+
+  /** Returns the element's target aspects of exactly `classFullName`, in ECInstanceId order.
+   * Inside a transformer owner batch these come from the batch's loaded aspects; otherwise from the target iModel.
+   */
+  private getTargetAspects(
+    elementId: Id64String,
+    classFullName: string
+  ): ElementAspect[] {
+    return (
+      this._elementAspectCleanup.getAspects(elementId, classFullName) ??
+      // getAspects is polymorphic; keep only the exact class so aspects of a
+      // derived class are handled with their own class.
+      this.targetDb.elements
+        .getAspects(elementId, classFullName)
+        .filter((aspect) => isSameClass(aspect, classFullName))
+    );
+  }
+
+  /** Deletes unique aspects through [[onDeleteElementAspect]], skipping any that deleting an aspect of a base class already deleted. */
+  private async deleteRelatedUniqueAspects(
+    aspects: readonly ElementAspect[]
+  ): Promise<void> {
+    for (const { id } of aspects) {
+      this._elementAspectCleanup.retain(id);
+      const aspect = tryGetAspect(this.targetDb, id);
+      if (aspect !== undefined) await this.onDeleteElementAspect(aspect);
+    }
+  }
+
+  /** Whether either class is a base class of the other in the target schemas. */
+  private areRelatedClasses(
+    classFullName: string,
+    otherClassFullName: string
+  ): boolean {
+    return (
+      this.isBaseClassOf(classFullName, otherClassFullName) ||
+      this.isBaseClassOf(otherClassFullName, classFullName)
+    );
+  }
+
+  /** Whether `baseClassFullName` is a base class of `classFullName`, or the same class, in the target schemas. Results for classes that both exist are cached. */
+  private isBaseClassOf(
+    baseClassFullName: string,
+    classFullName: string
+  ): boolean {
+    const key = `${baseClassFullName}|${classFullName}`
+      .replace(/\./g, ":")
+      .toLowerCase();
+    const cached = this._isBaseClassCache.get(key);
+    if (cached !== undefined) return cached;
+    const schemaContext = this.targetDb.schemaContext;
+    const baseClass = schemaContext.getSchemaItemSync(
+      baseClassFullName,
+      EntityClass
+    );
+    const entityClass = schemaContext.getSchemaItemSync(
+      classFullName,
+      EntityClass
+    );
+    if (baseClass === undefined || entityClass === undefined) return false;
+    const result = entityClass.isSync(baseClass);
+    this._isBaseClassCache.set(key, result);
+    return result;
   }
 
   /** Import the collection of ElementMultiAspects into the target iModel.
    * @param aspectPropsArray The ElementMultiAspects to import
    * @param filterFunc Optional filter func that is used to exclude target ElementMultiAspects that were added during iModel transformation from the update detection logic.
    * @note For insert vs. update reasons, it is important to process all ElementMultiAspects owned by an Element at once since we don't have aspect-specific provenance.
+   * @note Aspects are grouped by `classFullName` and matched only against existing target aspects of exactly that class. A props with the same property values as a target aspect reuses it unchanged. An ExternalSourceAspect props with the same kind, scope, and identifier as a remaining target aspect updates it in place. Other changed props have no identity to pair them by, so they are inserted and the remaining target aspects of those classes are deleted. Target aspects of other classes, including derived classes, are not changed.
+   * All deletes happen before any update or insert, and a changed aspect is never paired with an arbitrary target aspect, so removing, adding, or changing an aspect doesn't move another aspect's value into a target aspect, which a unique index on the aspect class would reject.
    * @returns the array of ids of the resulting ElementMultiAspects, in the same order of the aspectPropsArray parameter
    */
   public async importElementMultiAspects(
@@ -733,11 +846,12 @@ export class IModelImporter {
       return result as Id64String[];
     }
 
+    interface ProposedAspect {
+      props: ElementAspectProps;
+      index: number;
+    }
     const elementId: Id64String = aspectPropsArray[0].element.id;
-    const proposedAspectsByClass = new Map<
-      string,
-      Array<{ props: ElementAspectProps; index: number }>
-    >();
+    const proposedAspectsByClass = new Map<string, ProposedAspect[]>();
     aspectPropsArray.forEach((props, index): void => {
       const proposedAspects =
         proposedAspectsByClass.get(props.classFullName) ?? [];
@@ -745,50 +859,94 @@ export class IModelImporter {
       proposedAspectsByClass.set(props.classFullName, proposedAspects);
     });
 
-    // Handle ElementMultiAspects in groups by class
+    const deletes: ElementAspect[] = [];
+    const updates: ElementAspectProps[] = [];
+    const inserts: ProposedAspect[] = [];
     for (const [
       aspectClassFullName,
       proposedAspects,
     ] of proposedAspectsByClass) {
-      const currentAspects = this.targetDb.elements
-        .getAspects(elementId, aspectClassFullName)
-        .map((props, index) => ({ props, index }) as const)
-        .filter(({ props }) => filterFunc(props));
+      const currentAspects = this.getTargetAspects(
+        elementId,
+        aspectClassFullName
+      ).filter(filterFunc);
+      for (const aspect of currentAspects)
+        this._elementAspectCleanup.retain(aspect.id);
 
-      if (proposedAspects.length >= currentAspects.length) {
-        for (let index = 0; index < proposedAspects.length; index++) {
-          const { props, index: resultIndex } = proposedAspects[index];
-          let id: Id64String;
-          if (index < currentAspects.length) {
-            id = currentAspects[index].props.id;
-            props.id = id;
-            if (hasEntityChanged(currentAspects[index].props, props)) {
-              await this.onUpdateElementAspect(props);
-            }
-            id = props.id;
-          } else {
-            id = await this.onInsertElementAspect(props);
-          }
-          result[resultIndex] = id;
-        }
-      } else {
-        for (let index = 0; index < currentAspects.length; index++) {
-          const { props } = currentAspects[index];
-          if (index < proposedAspects.length) {
-            const { props: proposedProps, index: resultIndex } =
-              proposedAspects[index];
-            const id = props.id;
-            proposedProps.id = id;
-            if (hasEntityChanged(props, proposedProps)) {
-              await this.onUpdateElementAspect(proposedProps);
-            }
-            result[resultIndex] = id;
-          } else {
-            await this.onDeleteElementAspect(props);
-          }
-        }
-      }
+      const matched = new Array<boolean>(currentAspects.length).fill(false);
+      const pair = (
+        proposed: ProposedAspect,
+        currentIndex: number,
+        changed: boolean
+      ): void => {
+        const current = currentAspects[currentIndex];
+        matched[currentIndex] = true;
+        proposed.props.id = current.id;
+        result[proposed.index] = current.id;
+        if (changed) updates.push(proposed.props);
+      };
+      /** Pairs each of `candidates` with the first unpaired target aspect that `isMatch` accepts, and returns the candidates left unpaired. `changed` tells whether this pass's pairs differ from their target aspects. */
+      const pairFirst = (
+        candidates: ProposedAspect[],
+        isMatch: (current: ElementAspect, proposed: ProposedAspect) => boolean,
+        changed: boolean
+      ): ProposedAspect[] =>
+        candidates.filter((proposed) => {
+          const currentIndex = currentAspects.findIndex(
+            (current, index) => !matched[index] && isMatch(current, proposed)
+          );
+          if (currentIndex === -1) return true;
+          pair(proposed, currentIndex, changed);
+          return false;
+        });
+
+      // Unchanged aspects usually keep their order, so try the aspect at the
+      // same position before searching the others.
+      let unpaired = proposedAspects.filter((proposed, index) => {
+        if (
+          index >= currentAspects.length ||
+          hasEntityChanged(currentAspects[index], proposed.props)
+        )
+          return true;
+        pair(proposed, index, false);
+        return false;
+      });
+      unpaired = pairFirst(
+        unpaired,
+        (current, proposed) => !hasEntityChanged(current, proposed.props),
+        false
+      );
+      if (
+        isSameClass(
+          { classFullName: aspectClassFullName },
+          ExternalSourceAspect.classFullName
+        )
+      )
+        unpaired = pairFirst(
+          unpaired,
+          (current, proposed) =>
+            externalSourceAspectKey(current as ExternalSourceAspect) ===
+            externalSourceAspectKey(
+              proposed.props as ExternalSourceAspectProps
+            ),
+          // Any unchanged target aspect was already paired by value.
+          true
+        );
+      // Without a known identity, pairing a changed aspect with an arbitrary
+      // target aspect could move another aspect's values into it, which a
+      // unique index on the class would reject, so it's replaced instead.
+      inserts.push(...unpaired);
+      currentAspects.forEach((aspect, index) => {
+        if (!matched[index]) deletes.push(aspect);
+      });
     }
+
+    // Deleting first frees any unique index values that the deleted aspects
+    // hold before an update or insert writes them.
+    for (const aspect of deletes) await this.onDeleteElementAspect(aspect);
+    for (const props of updates) await this.onUpdateElementAspect(props);
+    for (const { props, index } of inserts)
+      result[index] = await this.onInsertElementAspect(props);
 
     assert(result.every((r) => r !== undefined));
     return result;
@@ -800,8 +958,11 @@ export class IModelImporter {
   protected async onInsertElementAspect(
     aspectProps: ElementAspectProps
   ): Promise<Id64String> {
+    // Also covers overrides that write another owner's aspects through this hook.
+    this._elementAspectCleanup.beforeWrite(aspectProps.element.id);
     try {
       const id = this._editTxn.insertAspect(aspectProps);
+      this._elementAspectCleanup.afterWrite();
       Logger.logInfo(
         loggerCategory,
         `Inserted ${this.formatElementAspectForLogger(aspectProps)}`
@@ -829,7 +990,9 @@ export class IModelImporter {
   protected async onUpdateElementAspect(
     aspectProps: ElementAspectProps
   ): Promise<void> {
+    this._elementAspectCleanup.beforeWrite(aspectProps.element.id);
     this._editTxn.updateAspect(aspectProps);
+    this._elementAspectCleanup.afterWrite();
     Logger.logInfo(
       loggerCategory,
       `Updated ${this.formatElementAspectForLogger(aspectProps)}`
@@ -843,7 +1006,9 @@ export class IModelImporter {
   protected async onDeleteElementAspect(
     targetElementAspect: ElementAspect
   ): Promise<void> {
+    this._elementAspectCleanup.beforeWrite(targetElementAspect.element.id);
     this._editTxn.deleteAspect(targetElementAspect.id);
+    this._elementAspectCleanup.afterWrite();
     Logger.logInfo(
       loggerCategory,
       `Deleted ${this.formatElementAspectForLogger(targetElementAspect)}`
