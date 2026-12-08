@@ -703,8 +703,12 @@ describe("ChangedInstanceIds", () => {
       await ids.addChangeRecord({ id: "0x123", ecClassId, op: "Deleted" });
       await ids.addChangeRecord({ id: "0x456", ecClassId, op: "Updated" });
       await ids.addChangeRecord({ id: "0x456", ecClassId, op: "Deleted" });
+      // A delete of a reused ID also deletes the entity that had the ID before.
+      await ids.addChangeRecord({ id: "0x789", ecClassId, op: "Deleted" });
+      await ids.addChangeRecord({ id: "0x789", ecClassId, op: "Inserted" });
+      await ids.addChangeRecord({ id: "0x789", ecClassId, op: "Deleted" });
 
-      assertHasValues(ids.element, "element", [], [], ["0x456"]);
+      assertHasValues(ids.element, "element", [], [], ["0x456", "0x789"]);
     });
   });
 
