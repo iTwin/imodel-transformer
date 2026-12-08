@@ -94,12 +94,16 @@ import {
   RelationshipEndpointFederationGuids,
 } from "./IModelExporter.js";
 import { IModelImporter, OptimizeGeometryOptions } from "./IModelImporter.js";
+import type { ElementAspectExportCompletion } from "./ElementAspectExportCoordinator.js";
 import { TransformerLoggerCategory } from "./TransformerLoggerCategory.js";
 import { IModelCloneContext } from "./IModelCloneContext.js";
 import type { IModelTransformContext } from "./IModelTransformContext.js";
 import { rangesFromRangeAndSkipped } from "./Algo.js";
 import { SyncTypeResolver } from "./SyncTypeResolver.js";
-import { ProvenanceManager } from "./ProvenanceManager.js";
+import {
+  isTransformerProvenanceAspect,
+  ProvenanceManager,
+} from "./ProvenanceManager.js";
 import { DeletionTargetResolver } from "./DeletionTargetLookups.js";
 import {
   NewerVersionSchemaImportStrategy,
@@ -2024,13 +2028,16 @@ export class IModelTransformer extends IModelExportHandler {
     return this.context.findTargetElementId(aspect.element.id) !== Id64.invalid;
   }
 
+  /** Records the target aspects of an owner batch before its source aspects are imported.
+   * The returned callback deletes the recorded replaceable aspects that the importer did not reuse, or discards the recorded state if the export failed.
+   */
   private async prepareElementAspects(
     excludedElementAspectClassFullNames: ReadonlySet<string>,
     elementIds?: ReadonlySet<Id64String>
-  ): Promise<void> {
-    if (!this.exporter.visitElements) return;
+  ): Promise<ElementAspectExportCompletion | undefined> {
+    if (!this.exporter.visitElements) return undefined;
 
-    if (elementIds === undefined) return;
+    if (elementIds === undefined) return undefined;
 
     const targetElementIds = new Set<Id64String>();
     for (const sourceElementId of elementIds) {
@@ -2040,11 +2047,17 @@ export class IModelTransformer extends IModelExportHandler {
       }
     }
 
-    await this.importer.elementAspectCleanup.delete(
+    const cleanup = this.importer.elementAspectCleanup;
+    await cleanup.collect(
       targetElementIds,
       excludedElementAspectClassFullNames,
-      this.targetScopeElementId
+      (aspect) =>
+        isTransformerProvenanceAspect(aspect, this.targetScopeElementId)
     );
+    return async (exported) => {
+      if (exported) await cleanup.deleteUnretained();
+      else cleanup.discard();
+    };
   }
 
   /** Override of [IModelExportHandler.onExportElementUniqueAspect]($transformer) that imports an ElementUniqueAspect into the target iModel when it is exported from the source iModel.

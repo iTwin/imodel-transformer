@@ -10,6 +10,7 @@ import {
 } from "@itwin/core-bentley";
 import {
   EditTxn,
+  ElementAspect,
   ElementOwnsExternalSourceAspects,
   type Entity,
   ExternalSource,
@@ -1057,4 +1058,18 @@ export class ProvenanceManager {
         this._transformerOptions.skipPropagateChangesToRootElements ?? true,
     });
   }
+}
+
+/** Whether an aspect is transformer provenance for the current target scope: an ExternalSourceAspect owned by or scoped to `targetScopeElementId`. Cleanup never deletes transformer provenance.
+ * @internal
+ */
+export function isTransformerProvenanceAspect(
+  aspect: ElementAspect,
+  targetScopeElementId: Id64String
+): aspect is ExternalSourceAspect {
+  return (
+    aspect instanceof ExternalSourceAspect &&
+    (aspect.element.id === targetScopeElementId ||
+      aspect.scope?.id === targetScopeElementId)
+  );
 }
