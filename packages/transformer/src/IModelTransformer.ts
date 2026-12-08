@@ -19,6 +19,7 @@ import {
   ITwinError,
   Logger,
   MarkRequired,
+  OrderedId64Iterable,
 } from "@itwin/core-bentley";
 import * as ECSchemaMetaData from "@itwin/ecschema-metadata";
 import {
@@ -1293,6 +1294,7 @@ export class IModelTransformer extends IModelExportHandler {
 
   /** Makes sure an element that a changed element requires is mapped in the target before the changed element is imported.
    * A changed required element is exported. An unchanged one is only looked up in the target: change processing does not insert it, and exporting it would visit its children, which can include the element that requires it.
+   * @note An unchanged parent that is not in the target does not reach this lookup for changes read from the source changesets, because [[markMissingParentsAsChanged]] marks it as inserted before the export.
    * @throws [[IModelTransformerError.DependencyMappingMissing]] if the required element is still not mapped.
    */
   private async resolveRequiredElement(
@@ -2341,8 +2343,10 @@ export class IModelTransformer extends IModelExportHandler {
       this._deletionBatches?.some((batch) => batch.elements.length > 0)
         ? new Set(this.exporter.sourceDbChanges?.element.insertIds)
         : undefined;
-    if (this.exporter.sourceDbChanges)
+    if (this.exporter.sourceDbChanges) {
+      await this.markMissingParentsAsChanged(this.exporter.sourceDbChanges);
       await this.addCustomChanges(this.exporter.sourceDbChanges);
+    }
 
     const ranges = this._changesetRanges;
     if (ranges === undefined || ranges.length === 0) {
@@ -2447,12 +2451,66 @@ export class IModelTransformer extends IModelExportHandler {
   }
 
   /**
+   * Marks the unchanged parents of changed elements that have no mapping in the target as inserted, so that the
+   * export reaches each parent before the changed elements that require it. A parent has no mapping when it was
+   * deleted in the target, or when the export filter rejected it in an earlier run. Exporting such a parent only
+   * when a changed child requires it would visit the parent's children, which include that child.
+   * @note The whole chain of missing ancestors is marked, because deleting an element also deletes its children.
+   * @note Uses [[ChangedInstanceIds.addCustomElementChange]], so the parent models are marked as updated and the
+   * aspects and relationships of the marked parents as inserted.
+   */
+  private async markMissingParentsAsChanged(
+    sourceDbChanges: ChangedInstanceIds
+  ): Promise<void> {
+    const { insertIds, updateIds } = sourceDbChanges.element;
+    const missingParentIds = new Set<Id64String>();
+    let childIds: Id64String[] = [...insertIds, ...updateIds];
+    while (childIds.length > 0) {
+      const reader = this.sourceDb.createQueryReader(
+        `SELECT DISTINCT e.Parent.Id
+         FROM bis.Element e
+         INNER JOIN IdSet(:elementIds) ids ON ids.id = e.ECInstanceId
+         WHERE e.Parent.Id IS NOT NULL`,
+        new QueryBinder().bindIdSet(
+          "elementIds",
+          OrderedId64Iterable.sortArray(childIds)
+        ),
+        { usePrimaryConn: true }
+      );
+      // Only the missing parents are followed, so the walk stops at the first ancestor that is in the target.
+      childIds = [];
+      while (await reader.step()) {
+        const parentId: Id64String = reader.current[0];
+        if (
+          parentId === IModel.rootSubjectId ||
+          insertIds.has(parentId) ||
+          updateIds.has(parentId) ||
+          missingParentIds.has(parentId) ||
+          Id64.isValid(this.context.findTargetElementId(parentId))
+        )
+          continue;
+        missingParentIds.add(parentId);
+        childIds.push(parentId);
+      }
+    }
+    if (missingParentIds.size === 0) return;
+
+    Logger.logInfo(
+      loggerCategory,
+      `Marked ${missingParentIds.size} unchanged parent element(s) as inserted, because changed elements require them and they are not in the target iModel.`
+    );
+    await sourceDbChanges.addCustomElementChange("Inserted", missingParentIds);
+  }
+
+  /**
    * This will be called when transformer is called with [[IModelTransformOptions.argsForProcessChanges]] to process changes.
    * It will be executed after changes in changesets are populated into `sourceDbChanges` and before data processing begins.
    * Remap table between the source and target iModels will be built at that time, meaning that functions like [[IModelTransformer.context.findTargetElementId]] will return meaningful results.
    * This function should be used to modify the `sourceDbChanges`, if necessary, using `add custom change` methods in [[ChangedInstanceIds]], such as [[ChangedInstanceIds.addCustomElementChange]], [[ChangedInstanceIds.addCustomModelChange]] and other.
    * @param sourceDbChanges the ChangedInstanceIds already populated by the exporter with the changes in source changesets, if any, passed to the transformer.
    * @note Its expected that this function be overridden by a subclass of transformer if it needs to modify sourceDbChanges.
+   * @note `sourceDbChanges` already marks as inserted the unchanged parents that the changed elements in the source changesets require and that are not in the target, for example because they were deleted there.
+   * This is not repeated for changes added here: when adding an element whose parent is not in the target, add the parent too.
    */
   protected async addCustomChanges(
     _sourceDbChanges: ChangedInstanceIds
