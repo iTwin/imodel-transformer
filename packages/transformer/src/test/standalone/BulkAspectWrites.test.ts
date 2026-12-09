@@ -4,11 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import {
+  ClassRegistry,
   EditTxn,
   ElementMultiAspect,
   IModelDb,
+  OnAspectPropsArg,
   PhysicalModel,
   PhysicalObject,
+  Schema,
+  Schemas,
   SnapshotDb,
   SpatialCategory,
   withEditTxn,
@@ -402,6 +406,71 @@ describe("Bulk ElementAspect writes (prototype)", () => {
       editTxn.end("abandon");
     } finally {
       db.close();
+    }
+  });
+
+  it("propagates a handler exception from a flush without retrying it", async () => {
+    const handlerError = new Error("Note handler rejected the insert");
+    class TestSchema extends Schema {
+      public static override get schemaName(): string {
+        return "BulkAspectTest";
+      }
+    }
+    class RejectingNote extends ElementMultiAspect {
+      public static override get className(): string {
+        return "Note";
+      }
+      protected static override onInsert(arg: OnAspectPropsArg): void {
+        super.onInsert(arg);
+        if ((arg.props as { token?: string }).token === "rejected")
+          throw handlerError;
+      }
+    }
+    Schemas.registerSchema(TestSchema);
+    ClassRegistry.register(RejectingNote, TestSchema);
+    const db = createDb("QueuedHandlerError");
+    try {
+      await db.importSchemaStrings([schemaXml]);
+      const { ownerId, oldNoteId } = withEditTxn(db, "seed", (txn) => {
+        const [id] = insertOwners(txn, 1);
+        const [note] = txn.insertAspects([aspect("Note", id, "old")]);
+        return { ownerId: id, oldNoteId: note };
+      });
+      const notes = () =>
+        db.elements
+          .getAspects(ownerId, "BulkAspectTest:Note")
+          .map((a) => (a.toJSON() as unknown as { token: string }).token);
+
+      const editTxn = new EditTxn(db, "handler error");
+      editTxn.start();
+      const importer = new IModelImporter(editTxn, {
+        bulkAspectWrites: "batch",
+      });
+      // Replaces the old note: one queued delete and two queued inserts.
+      await importer.queueElementMultiAspects(
+        [aspect("Note", ownerId, "kept"), aspect("Note", ownerId, "rejected")],
+        undefined,
+        () => {}
+      );
+      let error: unknown;
+      try {
+        importer.flushElementAspectWritesSync();
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.equal(handlerError);
+      // The failed insert call wrote nothing, but the flush's delete call already ran, so the caller must abandon the txn.
+      expect(notes()).to.deep.equal([]);
+      expect(
+        importer.flushElementAspectWritesSync(),
+        "a failed flush must not retry its rows"
+      ).to.equal(0);
+      editTxn.end("abandon");
+      expect(notes()).to.deep.equal(["old"]);
+      expect(db.elements.getAspect(oldNoteId)).to.exist;
+    } finally {
+      db.close();
+      Schemas.unregisterSchema(TestSchema.schemaName);
     }
   });
 
