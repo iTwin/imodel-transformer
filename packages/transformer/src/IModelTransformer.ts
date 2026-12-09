@@ -96,6 +96,7 @@ import {
 } from "./IModelExporter.js";
 import { relationshipEndpointsKey } from "./RelationshipEndpointsKey.js";
 import { IModelImporter, OptimizeGeometryOptions } from "./IModelImporter.js";
+import { timeAspectWrite } from "./BulkAspectWrites.js";
 import type { ElementAspectExportCompletion } from "./ElementAspectExportCoordinator.js";
 import { TransformerLoggerCategory } from "./TransformerLoggerCategory.js";
 import { IModelCloneContext } from "./IModelCloneContext.js";
@@ -545,6 +546,10 @@ export class IModelTransformer extends IModelExportHandler {
     this.exporter.elementAspectExportCoordinator.setPreparation(
       async (excludedClasses, elementIds) =>
         this.prepareElementAspects(excludedClasses, elementIds)
+    );
+    this.exporter.elementAspectExportCoordinator.setCompletion(
+      async () => this.importer.flushElementAspectWrites(),
+      () => this.importer.discardElementAspectWrites()
     );
     // create the IModelCloneContext, it must be initialized later
     this._cloneContext = new IModelCloneContext(this.sourceDb, this.targetDb);
@@ -1555,12 +1560,32 @@ export class IModelTransformer extends IModelExportHandler {
             provenanceDb,
             aspectProps
           );
-        if (foundEsaProps === undefined)
-          aspectProps.id = provenanceEditTxn.insertAspect(aspectProps);
-        else {
+        if (foundEsaProps === undefined) {
+          // An element can be imported twice before a flush; the key keeps its provenance to one row.
+          if (this.shouldQueueAspectWrite(provenanceEditTxn))
+            this.importer.queueUntrackedElementAspectInsert(
+              aspectProps,
+              undefined,
+              JSON.stringify([
+                aspectProps.element.id,
+                aspectProps.kind,
+                aspectProps.scope?.id,
+                aspectProps.identifier,
+              ])
+            );
+          else
+            aspectProps.id = timeAspectWrite("insert", 1, () =>
+              provenanceEditTxn.insertAspect(aspectProps)
+            );
+        } else {
           // Since initElementProvenance sets a property 'version' on the aspectProps that we wish to persist in the provenanceDb, only grab the id from the foundEsaProps.
           aspectProps.id = foundEsaProps.aspectId;
-          provenanceEditTxn.updateAspect(aspectProps);
+          if (this.shouldQueueAspectWrite(provenanceEditTxn))
+            this.importer.queueUntrackedElementAspectUpdate(aspectProps);
+          else
+            timeAspectWrite("update", 1, () =>
+              provenanceEditTxn.updateAspect(aspectProps)
+            );
         }
       }
     }
@@ -2063,6 +2088,17 @@ export class IModelTransformer extends IModelExportHandler {
     return this.context.findTargetElementId(aspect.element.id) !== Id64.invalid;
   }
 
+  /** Whether an aspect write through `editTxn` should be queued for the next batch-mode flush.
+   * Writes are queued only inside an exporter owner-collection scope, whose batches flush the queue.
+   */
+  private shouldQueueAspectWrite(editTxn: EditTxn): boolean {
+    return (
+      editTxn === this._targetEditTxn &&
+      this.importer.bulkAspectWriteMode === "batch" &&
+      this.exporter.elementAspectExportCoordinator.isActive
+    );
+  }
+
   /** Records the target aspects of an owner batch before its source aspects are imported.
    * The returned callback deletes the recorded replaceable aspects that the importer did not reuse, or discards the recorded state if the export failed.
    */
@@ -2105,6 +2141,12 @@ export class IModelTransformer extends IModelExportHandler {
     if (!(await this.doAllReferencesExistInTarget(sourceAspect))) {
       this._partiallyCommittedAspectIds.add(sourceAspect.id);
     }
+    if (this.shouldQueueAspectWrite(this._targetEditTxn)) {
+      await this.importer.queueElementUniqueAspect(targetAspectProps, (id) =>
+        this.context.remapElementAspect(sourceAspect.id, id)
+      );
+      return;
+    }
     const targetId =
       await this.importer.importElementUniqueAspect(targetAspectProps);
     this.context.remapElementAspect(sourceAspect.id, targetId);
@@ -2126,17 +2168,28 @@ export class IModelTransformer extends IModelExportHandler {
         this._partiallyCommittedAspectIds.add(a.id);
       }
     }
+    const targetAspectProps = await Promise.all(targetAspectPropsArray);
+    const filterFunc = (a: ElementMultiAspect): boolean => {
+      const isExternalSourceAspectFromTransformer =
+        a instanceof ExternalSourceAspect &&
+        a.scope?.id === this.targetScopeElementId;
+      return (
+        !this._options.includeSourceProvenance ||
+        !isExternalSourceAspectFromTransformer
+      );
+    };
+    if (this.shouldQueueAspectWrite(this._targetEditTxn)) {
+      await this.importer.queueElementMultiAspects(
+        targetAspectProps,
+        filterFunc,
+        (index, targetId) =>
+          this.context.remapElementAspect(sourceAspects[index].id, targetId)
+      );
+      return;
+    }
     const targetIds = await this.importer.importElementMultiAspects(
-      await Promise.all(targetAspectPropsArray),
-      (a) => {
-        const isExternalSourceAspectFromTransformer =
-          a instanceof ExternalSourceAspect &&
-          a.scope?.id === this.targetScopeElementId;
-        return (
-          !this._options.includeSourceProvenance ||
-          !isExternalSourceAspectFromTransformer
-        );
-      }
+      targetAspectProps,
+      filterFunc
     );
     for (let i = 0; i < targetIds.length; ++i) {
       this.context.remapElementAspect(sourceAspects[i].id, targetIds[i]);

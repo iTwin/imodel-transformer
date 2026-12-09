@@ -21,6 +21,7 @@ import { BenchmarkScenario } from "../../src/framework/BenchmarkScenario.js";
 import {
   aspectHeavyNoop,
   aspectHeavyProcessChanges,
+  aspectHeavyTargetEdits,
 } from "../../src/scenarios/aspectHeavyNoop.js";
 import {
   shutdownQuickIModelHost,
@@ -37,26 +38,63 @@ function targetDbOf(dataset: PreparedDataset) {
     : requireStandaloneDataset(dataset).targetDb;
 }
 
+// An unchanged source and target need no aspect writes, and every target aspect keeps its ID.
+const noWrites = {
+  editedTargetElementCount: 0,
+  numElementAspectsInserted: 0,
+  numElementAspectsUpdated: 0,
+  numElementAspectsDeleted: 0,
+  targetAspectIdsReplaced: 0,
+  targetAspectIdsAdded: 0,
+  targetAspectIdsChanged: false,
+};
+
 const modes: ReadonlyArray<{
+  name: string;
   operation: "processAll" | "processChanges";
   topology: FixtureTopology;
   factory: (dataset: PreparedDataset) => BenchmarkScenario;
   updatedElementCount: number;
   updatedModelCount: number;
+  writes: typeof noWrites;
 }> = [
   {
+    name: "noop",
     operation: "processAll",
     topology: "standalone-source-and-empty-target",
     factory: aspectHeavyNoop,
     updatedElementCount: 0,
     updatedModelCount: 0,
+    writes: noWrites,
   },
   {
+    name: "process-changes",
     operation: "processChanges",
     topology: "source-and-empty-target",
     factory: aspectHeavyProcessChanges,
     updatedElementCount: elementCount,
     updatedModelCount: 1,
+    writes: noWrites,
+  },
+  {
+    name: "target-edits",
+    operation: "processAll",
+    topology: "standalone-source-and-empty-target",
+    factory: aspectHeavyTargetEdits,
+    updatedElementCount: 0,
+    updatedModelCount: 0,
+    // Elements 0-4 rotate through: deleted multi-aspect (0, 3) is reinserted, extra multi-aspect
+    // (1, 4) is deleted, and changed multi-aspect (2) is reinserted with the edited one deleted.
+    // Every edited unique aspect is updated in place.
+    writes: {
+      editedTargetElementCount: elementCount,
+      numElementAspectsInserted: 3,
+      numElementAspectsUpdated: elementCount,
+      numElementAspectsDeleted: 3,
+      targetAspectIdsReplaced: 3,
+      targetAspectIdsAdded: 3,
+      targetAspectIdsChanged: true,
+    },
   },
 ];
 
@@ -74,18 +112,20 @@ describe("aspect-heavy scenarios", () => {
   });
 
   it.each(modes)(
-    "runs the $operation lifecycle and reports its aspect writes",
+    "runs the $name lifecycle and reports its aspect writes",
     async ({
+      name,
       operation,
       topology,
       factory,
       updatedElementCount,
       updatedModelCount,
+      writes,
     }) => {
       const fixture = configureFixture(aspectHeavyNoopRecipe, {
-        id: `aspect-heavy-${operation}-test`,
+        id: `aspect-heavy-${name}-test`,
         version: 1,
-        label: `aspect-heavy ${operation} test`,
+        label: `aspect-heavy ${name} test`,
         scenarioClaims: ["aspect-heavy repeated transformation"],
         topology,
         seed: 49979687,
@@ -94,16 +134,16 @@ describe("aspect-heavy scenarios", () => {
       const provider = getFixtureProvider(fixture.descriptor);
       const built = await provider.build(
         fixture,
-        path.join(root, `${operation}-artifact`)
+        path.join(root, `${name}-artifact`)
       );
       const digests: string[] = [];
       try {
         for (let sample = 0; sample < 2; sample++) {
-          const sampleDir = path.join(root, `${operation}-sample-${sample}`);
+          const sampleDir = path.join(root, `${name}-sample-${sample}`);
           const dataset = await provider.materialize(
             built,
             sampleDir,
-            `${operation}-sample-${sample}`
+            `${name}-sample-${sample}`
           );
           const scenario = factory(dataset);
           try {
@@ -120,16 +160,10 @@ describe("aspect-heavy scenarios", () => {
               aspectsPerElement,
               updatedElementCount,
               updatedModelCount,
-              // The source is unchanged, so reconciliation writes no aspects
-              // and every target aspect keeps its ID.
-              numElementAspectsInserted: 0,
-              numElementAspectsUpdated: 0,
-              numElementAspectsDeleted: 0,
+              bulkAspectWriteMode: "batch",
               targetAspectIdsBefore: aspectCount,
               targetAspectIdsAfter: aspectCount,
-              targetAspectIdsReplaced: 0,
-              targetAspectIdsAdded: 0,
-              targetAspectIdsChanged: false,
+              ...writes,
             });
             // finish saved the measured changes and ended its edit transaction,
             // so a new one can start; abort after finish is a no-op.

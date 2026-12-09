@@ -23,6 +23,14 @@ When elements from two source iModels map to the same target element, such as a 
 
 See [Processing ElementAspects](../learning/transformer/element-aspect-processing.md) for details.
 
+## Bulk ElementAspect writes
+
+This version requires iTwin.js 5.16 peer dependencies (`^5.16.0`), because it uses the bulk ElementAspect APIs added in 5.16.
+
+`IModelImporter` now batches ElementAspect writes with the bulk `EditTxn.insertAspects`, `updateAspects`, and `deleteAspects` APIs added in `@itwin/core-backend` 5.16. The inserts, updates, and deletes that reconciliation decides on, cleanup's deletes, and transformer provenance `ExternalSourceAspect` writes are queued while the exporter processes a batch of owner elements, then written with one call per operation. Each call updates every owner element in it once, instead of once per aspect. A write makes up to three calls (deletes, then updates, then inserts), so an owner with more than one kind of aspect change receives one `Element.onUpdated` callback per kind, and more if the queue is written early, for example before the importer deletes elements. Updates are incremental, so properties that the transformer does not set, such as provenance `jsonProperties` and checksums, are kept.
+
+Subclasses that override `IModelImporter.onInsertElementAspect`, `onUpdateElementAspect`, or `onDeleteElementAspect` keep the per-aspect behavior so their overrides still see every aspect. See [Bulk writes](../learning/transformer/element-aspect-processing.md#bulk-writes).
+
 ## Required-reference import moved into `IModelTransformer.onExportElement`
 
 The `@internal` `IModelExportHandler.preExportElement` hook has been removed. `IModelExporter` now calls only `onExportElement` for each accepted element. `IModelTransformer.onExportElement` imports any required references (such as a category, parent, or model) that are not yet mapped in the target before it transforms the element, which is the work `preExportElement` used to do.
