@@ -123,6 +123,8 @@ Change processing exports only changed elements. An ancestor that is not in the 
 
 Missing ancestors are marked for every inserted or updated element, before the filter runs. If the filter rejects a changed element but accepts its missing parent, the parent is inserted in the target without that child.
 
+In a branch workflow, the next synchronization in the other direction reads the changesets that deleted the ancestors, but not the changeset that inserted them again, because that one was pushed by a synchronization. The transformer keeps what was inserted again. It does not delete a target element when the source has an element with the same FederationGuid again, the model of such an element when the source element has a model again, or a target relationship when the source has a relationship of the same class between elements with the same FederationGuids again. This is not checked for elements and relationship endpoints that have no FederationGuid.
+
 Ancestors are marked before `addCustomChanges` is called, so an override sees them in `sourceDbChanges` and can change them. Elements added in `addCustomChanges` are not checked: when adding an element whose parent or model is not in the target, add it too.
 
 For any other unchanged required element, such as a category, the transformer only checks the filter and looks for the element in the target, by FederationGuid and then by Code. It throws `DependencyMappingMissing` in two cases:

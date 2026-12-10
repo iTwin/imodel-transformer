@@ -6154,41 +6154,108 @@ describe("IModelTransformerHub", () => {
     { updatedIn: "branch", deletedIn: "master", syncDirection: "reverse" },
     { updatedIn: "master", deletedIn: "branch", syncDirection: "forward" },
   ]) {
-    it(`should insert the parent deleted in ${deletedIn} when its child was updated in ${updatedIn} during ${syncDirection} sync`, async () => {
+    it(`should insert the ancestors deleted in ${deletedIn} when their descendants were updated in ${updatedIn} during ${syncDirection} sync, and keep them in the sync back`, async () => {
+      const aspectClassFullName = "TestSchema1:MyUniqueAspect";
       const queryId = (db: IModelDb, userLabel: string) =>
         IModelTestUtils.queryByUserLabel(db, userLabel);
-      const assertChildKeptWithParent = (db: IModelDb) => {
-        const parentId = queryId(db, "Parent");
-        expect(Id64.isValid(parentId), db.name).to.be.true;
-        const child = db.elements.getElement(queryId(db, "Child"));
-        expect(child.parent?.id, db.name).to.equal(parentId);
-        expect(child.jsonProperties.updateState, db.name).to.equal(2);
-        // Nothing changed the sibling, so its deletion wins.
-        expect(Id64.isValid(queryId(db, "Sibling")), db.name).to.be.false;
+      const querySubjectId = (db: IModelDb) =>
+        db.elements.queryElementIdByCode(
+          Subject.createCode(db, IModel.rootSubjectId, "Subject")
+        );
+      const queryDrawingIds = (db: IModelDb) => [
+        ...db.queryEntityIds({ from: Drawing.classFullName }),
+      ];
+      /** Asserts that each updated element is in the iModel with its ancestors, and that the unchanged siblings are deleted. */
+      const assertUpdatedElementsKept = (name: string, db: IModelDb) => {
+        const getElement = (userLabel: string) => {
+          const id = queryId(db, userLabel);
+          expect(Id64.isValid(id), `${userLabel} in ${name}`).to.be.true;
+          return db.elements.getElement(id);
+        };
+        const expectDeleted = (userLabel: string) =>
+          expect(
+            Id64.isValid(queryId(db, userLabel)),
+            `${userLabel} in ${name}`
+          ).to.be.false;
+
+        // A parent, with its aspect and relationship.
+        const parent = getElement("Parent");
+        const child = getElement("Child");
+        expect(child.parent?.id, `Child in ${name}`).to.equal(parent.id);
+        expect(child.jsonProperties.updateState, `Child in ${name}`).to.equal(
+          2
+        );
+        expect(
+          db.elements.getAspects(parent.id, aspectClassFullName),
+          `aspect of Parent in ${name}`
+        ).to.have.lengthOf(1);
+        expect(
+          db.relationships.tryGetInstance(ElementGroupsMembers.classFullName, {
+            sourceId: parent.id,
+            targetId: getElement("Member").id,
+          }),
+          `relationship of Parent in ${name}`
+        ).to.not.equal(undefined);
+        // Nothing changed the siblings, so their deletion wins.
+        expectDeleted("Sibling");
+
+        // A subject, with its partition and model.
+        const subjectId = querySubjectId(db);
+        assert(subjectId !== undefined, `Subject in ${name}`);
+        const partitionId = db.elements.queryElementIdByCode(
+          PhysicalPartition.createCode(db, subjectId, "SubjectModel")
+        );
+        assert(partitionId !== undefined, `partition in ${name}`);
+        expect(
+          db.models.tryGetModelProps(partitionId),
+          `model of the partition in ${name}`
+        ).to.not.equal(undefined);
+        const modelElement = getElement("ModelElement");
+        expect(modelElement.model, `ModelElement in ${name}`).to.equal(
+          partitionId
+        );
+        expect(
+          modelElement.jsonProperties.updateState,
+          `ModelElement in ${name}`
+        ).to.equal(2);
+        expectDeleted("ModelSibling");
+
+        // A modeled element, with its sub-model.
+        const drawingIds = queryDrawingIds(db);
+        expect(drawingIds, `Drawing in ${name}`).to.have.lengthOf(1);
+        expect(
+          db.models.tryGetModelProps(drawingIds[0]),
+          `model of Drawing in ${name}`
+        ).to.not.equal(undefined);
+        expect(getElement("Graphic").model, `Graphic in ${name}`).to.equal(
+          drawingIds[0]
+        );
       };
 
       const timeline: Timeline = [
         {
           master: {
-            manualUpdate(db) {
-              withEditTxn(db, "insert parent and children", (txn) => {
-                const insert = (userLabel: string, parent?: Id64String) =>
+            async manualUpdate(db) {
+              await db.importSchemas([
+                IModelTransformerTestUtils.getPathToSchemaWithUniqueAspect(),
+              ]);
+              withEditTxn(db, "insert hierarchies", (txn) => {
+                const categoryId = db.elements.queryElementIdByCode(
+                  SpatialCategory.createCode(
+                    db,
+                    IModel.dictionaryId,
+                    "SpatialCategory"
+                  )
+                );
+                const insert = (
+                  userLabel: string,
+                  model: Id64String,
+                  parent?: Id64String
+                ) =>
                   txn.insertElement({
                     classFullName: PhysicalObject.classFullName,
-                    model: db.elements.queryElementIdByCode(
-                      PhysicalPartition.createCode(
-                        db,
-                        IModel.rootSubjectId,
-                        "PhysicalModel"
-                      )
-                    ),
-                    category: db.elements.queryElementIdByCode(
-                      SpatialCategory.createCode(
-                        db,
-                        IModel.dictionaryId,
-                        "SpatialCategory"
-                      )
-                    ),
+                    model,
+                    category: categoryId,
                     code: Code.createEmpty(),
                     userLabel,
                     parent:
@@ -6197,9 +6264,60 @@ describe("IModelTransformerHub", () => {
                         : new ElementOwnsChildElements(parent),
                     jsonProperties: { updateState: 1 },
                   } as PhysicalElementProps);
-                const parentId = insert("Parent");
-                insert("Child", parentId);
-                insert("Sibling", parentId);
+
+                const modelId = db.elements.queryElementIdByCode(
+                  PhysicalPartition.createCode(
+                    db,
+                    IModel.rootSubjectId,
+                    "PhysicalModel"
+                  )
+                );
+                assert(modelId !== undefined);
+                const parentId = insert("Parent", modelId);
+                insert("Child", modelId, parentId);
+                insert("Sibling", modelId, parentId);
+                txn.insertRelationship(
+                  ElementGroupsMembers.create(
+                    db,
+                    parentId,
+                    insert("Member", modelId),
+                    0
+                  ).toJSON()
+                );
+                txn.insertAspect({
+                  classFullName: aspectClassFullName,
+                  element: { id: parentId },
+                  myProp1: "value",
+                } as ElementAspectProps);
+
+                const subjectModelId = PhysicalModel.insert(
+                  txn,
+                  Subject.insert(txn, IModel.rootSubjectId, "Subject"),
+                  "SubjectModel"
+                );
+                insert("ModelElement", subjectModelId);
+                insert("ModelSibling", subjectModelId);
+
+                txn.insertElement({
+                  classFullName: DrawingGraphic.classFullName,
+                  model: Drawing.insert(
+                    txn,
+                    DocumentListModel.insert(
+                      txn,
+                      IModel.rootSubjectId,
+                      "Documents"
+                    ),
+                    "Drawing"
+                  ),
+                  category: DrawingCategory.insert(
+                    txn,
+                    IModel.dictionaryId,
+                    "DrawingCategory",
+                    new SubCategoryAppearance()
+                  ),
+                  code: Code.createEmpty(),
+                  userLabel: "Graphic",
+                } as GeometricElementProps);
               });
             },
           },
@@ -6208,40 +6326,45 @@ describe("IModelTransformerHub", () => {
         {
           [updatedIn]: {
             manualUpdate(db: IModelDb) {
-              withEditTxn(db, "update child", (txn) =>
-                txn.updateElement({
-                  ...db.elements.getElementProps(queryId(db, "Child")),
-                  jsonProperties: { updateState: 2 },
-                })
-              );
+              withEditTxn(db, "update descendants", (txn) => {
+                for (const userLabel of ["Child", "ModelElement", "Graphic"])
+                  txn.updateElement({
+                    ...db.elements.getElementProps(queryId(db, userLabel)),
+                    jsonProperties: { updateState: 2 },
+                  });
+              });
             },
           },
         },
         {
           [deletedIn]: {
             manualUpdate(db: IModelDb) {
-              withEditTxn(db, "delete parent and children", (txn) =>
+              withEditTxn(db, "delete ancestors", (txn) => {
                 txn.deleteElement(
                   ["Child", "Sibling", "Parent"].map((userLabel) =>
                     queryId(db, userLabel)
                   )
-                )
-              );
+                );
+                const subjectId = querySubjectId(db);
+                assert(subjectId !== undefined);
+                deleteElementTree(txn, subjectId);
+                deleteElementTree(txn, queryDrawingIds(db)[0]);
+              });
             },
           },
         },
         { [deletedIn]: { sync: [updatedIn] } },
         {
           assert(iModels) {
-            assertChildKeptWithParent(iModels[deletedIn].db);
+            assertUpdatedElementsKept(deletedIn, iModels[deletedIn].db);
           },
         },
-        // The other direction reads the deletions, but the parent and child were inserted again since.
+        // The other direction reads the deletions, but the ancestors and the updated elements were inserted again since.
         { [updatedIn]: { sync: [deletedIn] } },
         {
           assert({ master, branch }) {
-            assertChildKeptWithParent(master.db);
-            assertChildKeptWithParent(branch.db);
+            assertUpdatedElementsKept("master", master.db);
+            assertUpdatedElementsKept("branch", branch.db);
           },
         },
       ];
@@ -8142,6 +8265,27 @@ describe("IModelTransformerHub", () => {
       expect(exportedIds).to.include(drawingId);
       expect(exportedIds).to.not.include(documentListModelId);
       onExportElement.mockRestore();
+    });
+
+    it("should mark the parents that are missing from the target in the changedInstanceIds that the caller supplies", async () => {
+      const { parentId, childId } = await insertAndTransformAssembly();
+      await deleteInTarget(["Child", "Sibling", "Parent"]);
+      await updateSourceUserLabel(childId, "Child-Updated");
+      const changedInstanceIds = await ChangedInstanceIds.initialize({
+        iModel: sourceDb,
+        startChangeset: { id: sourceDb.changeset.id },
+      });
+      assert(changedInstanceIds !== undefined);
+      expect(changedInstanceIds.element.insertIds.has(parentId)).to.be.false;
+
+      await transformRejecting([], {
+        argsForProcessChanges: { changedInstanceIds },
+      });
+
+      expect(changedInstanceIds.element.insertIds.has(parentId)).to.be.true;
+      expect(targetParentIdOf("Child-Updated")).to.equal(
+        IModelTestUtils.queryByUserLabel(targetDb, "Parent")
+      );
     });
 
     it("should pass the parents that are missing from the target to addCustomChanges, which can remove them", async () => {

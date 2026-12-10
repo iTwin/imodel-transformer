@@ -2469,11 +2469,16 @@ export class IModelTransformer extends IModelExportHandler {
         deletedScopeEsaByElementId,
         deletedFederationGuidByElementId,
       });
+      const recreatedRelationshipIds = await this.findRecreatedRelationshipIds(
+        batch.relationships,
+        resolver
+      );
       for (const relationship of batch.relationships)
         await this.processDeletedRelationship(
           relationship,
           resolver,
-          isReverseSync
+          isReverseSync,
+          recreatedRelationshipIds.has(relationship.ecInstanceId)
         );
       for (const element of batch.elements)
         await this.processDeletedElement(
@@ -2485,7 +2490,7 @@ export class IModelTransformer extends IModelExportHandler {
           alreadyImportedModelInserts,
           processedSourceElementInserts
         );
-      for (const model of batch.models)
+      for (const model of batch.models) {
         await this.processDeletedElement(
           model.ecInstanceId,
           undefined,
@@ -2495,6 +2500,14 @@ export class IModelTransformer extends IModelExportHandler {
           alreadyImportedModelInserts,
           processedSourceElementInserts
         );
+        // A model has the same ID as its modeled element.
+        await this.keepModelRecreatedInSkippedChangeset(
+          model.ecInstanceId,
+          deletedFederationGuidByElementId.get(model.ecInstanceId),
+          resolver,
+          processedSourceElementInserts
+        );
+      }
     }
   }
 
@@ -2591,13 +2604,15 @@ export class IModelTransformer extends IModelExportHandler {
    * @param deletion the deleted source relationship.
    * @param resolver finds the targets of the endpoints, using lookups read for the whole deletion batch.
    * @param isReverseSync whether this is a reverse synchronization. Relationship provenance is only queried otherwise.
+   * @param wasRecreated whether the source has the relationship again. See [[findRecreatedRelationshipIds]].
    * @note The relationship's own provenance is still queried per relationship. That happens only with ESA relationship
    * provenance or when an endpoint cannot be resolved, and the query needs the relationship's endpoints in the target.
    */
   private async processDeletedRelationship(
     deletion: RelationshipDeletionRecord,
     resolver: DeletionTargetResolver,
-    isReverseSync: boolean
+    isReverseSync: boolean,
+    wasRecreated: boolean
   ): Promise<void> {
     const { ecInstanceId } = deletion;
     const classFullName = this.sourceDb.getClassNameFromId(deletion.ecClassId);
@@ -2620,6 +2635,14 @@ export class IModelTransformer extends IModelExportHandler {
         this._options.forceExternalSourceAspectProvenance && !isReverseSync
           ? (await queryRelationshipProvenance())?.aspectId
           : undefined;
+      if (wasRecreated) {
+        // The target relationship now belongs to the recreated source relationship, so only the old provenance aspect is deleted.
+        this._deletedSourceRelationshipData?.set(ecInstanceId, {
+          classFullName,
+          provenanceAspectId,
+        });
+        return;
+      }
       this._deletedSourceRelationshipData?.set(ecInstanceId, {
         classFullName,
         sourceIdInTarget,
@@ -2642,6 +2665,62 @@ export class IModelTransformer extends IModelExportHandler {
         );
       }
     }
+  }
+
+  /**
+   * Helper function for [[prepareSourceChanges]]. Finds the deleted source relationships that the source has again:
+   * a relationship of the same class between the elements that have the federation GUIDs of the deleted
+   * relationship's endpoints. Their target relationships must be kept.
+   * @note Only checked when this run skips changesets. A relationship is recreated after its delete, so without
+   * skipped changesets the recreation's insert is among the processed changes, and [[onExportRelationships]] keeps
+   * the target relationship. A skipped changeset can hold the insert instead, for example when a synchronization
+   * in the other direction inserted a deleted element again with its relationships.
+   * @note Relationships whose endpoints have no federation GUID are not checked.
+   */
+  private async findRecreatedRelationshipIds(
+    deletions: readonly RelationshipDeletionRecord[],
+    resolver: DeletionTargetResolver
+  ): Promise<ReadonlySet<Id64String>> {
+    const recreatedIds = new Set<Id64String>();
+    if (!this._changesetRangesOmitSkipped) return recreatedIds;
+
+    const findLiveElementId = (deletedEndpointId: Id64String) => {
+      const federationGuid = resolver.endpointFederationGuid(deletedEndpointId);
+      return federationGuid === undefined
+        ? undefined
+        : this.sourceDb.elements.getIdFromFederationGuid(federationGuid);
+    };
+    const lookupsByClass = new Map<
+      string,
+      Array<{ deletedId: Id64String; endpoints: SourceAndTarget }>
+    >();
+    for (const deletion of deletions) {
+      const sourceId = findLiveElementId(deletion.sourceECInstanceId);
+      if (sourceId === undefined) continue;
+      const targetId = findLiveElementId(deletion.targetECInstanceId);
+      if (targetId === undefined) continue;
+      const classFullName = this.sourceDb.getClassNameFromId(
+        deletion.ecClassId
+      );
+      const lookup = {
+        deletedId: deletion.ecInstanceId,
+        endpoints: { sourceId, targetId },
+      };
+      const lookups = lookupsByClass.get(classFullName);
+      if (lookups) lookups.push(lookup);
+      else lookupsByClass.set(classFullName, [lookup]);
+    }
+    for (const [classFullName, lookups] of lookupsByClass) {
+      const found = await this.sourceDb.relationships.queryInstancesProps(
+        classFullName,
+        lookups.map(({ endpoints }) => endpoints),
+        { usePrimaryConn: true }
+      );
+      lookups.forEach(({ deletedId }, index) => {
+        if (found[index] !== undefined) recreatedIds.add(deletedId);
+      });
+    }
+    return recreatedIds;
   }
 
   /**
@@ -2676,12 +2755,12 @@ export class IModelTransformer extends IModelExportHandler {
     // In such case an entity update will be triggered and we no longer need to delete the entity.
     if (
       alreadyImportedElementInserts.has(targetId) ||
-      this.wasRecreatedInSkippedChangeset(
+      this.findElementRecreatedInSkippedChangeset(
         sourceId,
         federationGuid,
         targetId,
         processedSourceElementInserts
-      )
+      ) !== undefined
     ) {
       this.exporter.sourceDbChanges?.element.deleteIds.delete(sourceId);
     }
@@ -2691,25 +2770,66 @@ export class IModelTransformer extends IModelExportHandler {
   }
 
   /**
-   * Whether a deleted source element was recreated with the same federation GUID in a changeset that this run does
-   * not process. For example, a reverse synchronization skips changesets pushed by forward synchronizations. If a
-   * forward synchronization recreated the element in the branch, the processed changes contain the old element's
-   * delete but not the new element's insert, and the delete would otherwise remove the target element that the
-   * recreated element still maps to. Recreations whose insert is processed are handled by `alreadyImportedElementInserts`.
+   * Helper function for [[prepareSourceChanges]]. Keeps the target model of a deleted source model when its modeled
+   * element was recreated, with a model, in a changeset that this run does not process. Otherwise the target model
+   * would be deleted with its contents while its modeled element is kept.
+   * See [[findElementRecreatedInSkippedChangeset]].
+   * @param modeledElementFederationGuid the federation GUID of the model's modeled element, which a model's deletion
+   * record does not have. Undefined when the modeled element had none or was not deleted in the same batch.
+   */
+  private async keepModelRecreatedInSkippedChangeset(
+    sourceModelId: Id64String,
+    modeledElementFederationGuid: string | undefined,
+    resolver: DeletionTargetResolver,
+    processedSourceElementInserts: ReadonlySet<Id64String> | undefined
+  ): Promise<void> {
+    if (modeledElementFederationGuid === undefined) return;
+    const targetId = resolver.findTargetElementId(
+      sourceModelId,
+      modeledElementFederationGuid
+    );
+    if (targetId === undefined) return;
+    const recreatedElementId = this.findElementRecreatedInSkippedChangeset(
+      sourceModelId,
+      modeledElementFederationGuid,
+      targetId,
+      processedSourceElementInserts
+    );
+    if (
+      recreatedElementId !== undefined &&
+      (await this._cloneContext.existenceCache.exists(
+        this.sourceDb,
+        EntityReferences.fromEntityType(
+          recreatedElementId,
+          ConcreteEntityTypes.Model
+        )
+      ))
+    )
+      this.exporter.sourceDbChanges?.model.deleteIds.delete(sourceModelId);
+  }
+
+  /**
+   * Finds the source element that recreated a deleted source element with the same federation GUID in a changeset
+   * that this run does not process. For example, a reverse synchronization skips changesets pushed by forward
+   * synchronizations. If a forward synchronization recreated the element in the branch, the processed changes
+   * contain the old element's delete but not the new element's insert, and the delete would otherwise remove the
+   * target element that the recreated element still maps to. Recreations whose insert is processed are handled by
+   * `alreadyImportedElementInserts`.
+   * @returns the ID of the recreated source element, or `undefined` if there is none.
    * @note Like the target lookups in [[DeletionTargetResolver]], these federation GUID lookups stay per GUID through
    * cached synchronous statements, which measured faster than a set-based query per deletion batch.
    */
-  private wasRecreatedInSkippedChangeset(
+  private findElementRecreatedInSkippedChangeset(
     deletedSourceId: Id64String,
     federationGuid: string | undefined,
     targetId: Id64String,
     processedSourceElementInserts: ReadonlySet<Id64String> | undefined
-  ): boolean {
+  ): Id64String | undefined {
     if (
       processedSourceElementInserts === undefined ||
       federationGuid === undefined
     )
-      return false;
+      return undefined;
     const liveSourceId =
       this.sourceDb.elements.getIdFromFederationGuid(federationGuid);
     if (
@@ -2717,11 +2837,11 @@ export class IModelTransformer extends IModelExportHandler {
       liveSourceId === deletedSourceId ||
       processedSourceElementInserts.has(liveSourceId)
     )
-      return false;
-    return (
-      this.targetDb.elements.getIdFromFederationGuid(federationGuid) ===
+      return undefined;
+    return this.targetDb.elements.getIdFromFederationGuid(federationGuid) ===
       targetId
-    );
+      ? liveSourceId
+      : undefined;
   }
 
   private async _tryInitChangesetData(args?: ProcessChangesOptions) {
