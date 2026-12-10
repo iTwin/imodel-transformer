@@ -770,10 +770,8 @@ describe("ElementAspect reconciliation", () => {
 
     const second = await transform();
     expectTargetMatchesSource(second.targetOwners);
-    // Before iTwin.js 5.16, deleting the base-class aspect also deletes the
-    // derived one, which is inserted again with a new ID.
-    const keptId = tryGetAspect(targetDb, derivedId) !== undefined;
-    expectAspectWrites(second.importer, keptId ? 0 : 1, 0, 1);
+    expectAspectWrites(second.importer, 0, 0, 1);
+    expect(tryGetAspect(targetDb, derivedId)).to.not.be.undefined;
   });
 
   it("finds related unique aspects without querying the class hierarchy", async () => {
