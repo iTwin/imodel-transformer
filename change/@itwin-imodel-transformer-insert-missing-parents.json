@@ -1,0 +1,7 @@
+{
+  "type": "patch",
+  "comment": "Insert an unchanged parent or modeled element that is missing from the target, for example because it was deleted there, when change processing reaches an inserted or updated element below it, instead of throwing DependencyMappingMissing, and keep its model and relationships in a later synchronization in the other direction",
+  "packageName": "@itwin/imodel-transformer",
+  "email": "25615181+mindaugasdirg@users.noreply.github.com",
+  "dependentChangeType": "patch"
+}
