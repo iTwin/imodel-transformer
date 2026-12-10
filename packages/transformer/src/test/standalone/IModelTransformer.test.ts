@@ -113,6 +113,7 @@ import {
 } from "@itwin/core-geometry";
 import {
   ChangedInstanceIds,
+  ExportedRelationship,
   IModelExporter,
   IModelExportHandler,
 } from "../../IModelExporter.js";
@@ -399,8 +400,7 @@ describe("IModelTransformer", () => {
       // TODO: explain which elements are updated
       assert.equal(targetImporter.numElementsUpdated, 38);
       assert.equal(targetImporter.numElementsExplicitlyDeleted, 0);
-      // Full processing rebuilds the accepted aspect set after cleanup.
-      assert.equal(targetImporter.numElementAspectsInserted, 3);
+      assert.equal(targetImporter.numElementAspectsInserted, 0);
       assert.equal(targetImporter.numElementAspectsUpdated, 0);
       assert.equal(targetImporter.numRelationshipsInserted, 0);
       assert.equal(targetImporter.numRelationshipsUpdated, 0);
@@ -2239,9 +2239,8 @@ describe("IModelTransformer", () => {
       ): Promise<void> {
         assert.fail("Should not visit element when visitElements=false");
       }
-      public override async onExportRelationship(
-        _relationship: Relationship,
-        _isUpdate: boolean | undefined
+      public override async onExportRelationships(
+        _relationships: ReadonlyArray<ExportedRelationship>
       ): Promise<void> {
         assert.fail(
           "Should not visit relationship when visitRelationship=false"
@@ -4128,10 +4127,15 @@ describe("IModelTransformer", () => {
 
   describe("relationship endpoint FederationGuids", () => {
     class DroppedArgumentsTransformer extends IModelTransformer {
-      public override async onExportRelationship(
-        sourceRelationship: Relationship
+      public override async onExportRelationships(
+        relationships: ReadonlyArray<ExportedRelationship>
       ): Promise<void> {
-        return super.onExportRelationship(sourceRelationship);
+        return super.onExportRelationships(
+          relationships.map(({ relationship, isUpdate }) => ({
+            relationship,
+            isUpdate,
+          }))
+        );
       }
     }
 
