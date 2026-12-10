@@ -21,6 +21,8 @@ import {
   DisplayStyle3d,
   DocumentListModel,
   Drawing,
+  DrawingCategory,
+  DrawingGraphic,
   DrawingModel,
   EditTxn,
   // eslint-disable-next-line @typescript-eslint/no-redeclare
@@ -7804,12 +7806,17 @@ describe("IModelTransformerHub", () => {
       onExportElement.mockRestore();
     });
 
-    /** Inserts Grandparent > Parent > Child and Sibling, and a Member that Parent groups, then runs a full transform. */
-    async function insertAndTransformAssembly() {
+    /**
+     * Inserts Grandparent > Parent > Child and Sibling, and a Member that Parent groups, then runs a full transform.
+     * @param modelSubjectName When defined, the model's partition is inserted under a new Subject with this name instead of the root Subject.
+     */
+    async function insertAndTransformAssembly(modelSubjectName?: string) {
       const ids = await pushSource("insert assembly", (txn) => {
         const modelId = PhysicalModel.insert(
           txn,
-          IModel.rootSubjectId,
+          modelSubjectName === undefined
+            ? IModel.rootSubjectId
+            : Subject.insert(txn, IModel.rootSubjectId, modelSubjectName),
           "PhysicalModel"
         );
         const categoryId = SpatialCategory.insert(
@@ -7974,6 +7981,165 @@ describe("IModelTransformerHub", () => {
       );
       expect(exportedIds).to.include(parentId);
       expect(exportedIds).to.not.include(grandparentId);
+      onExportElement.mockRestore();
+    });
+
+    for (const rejectParent of [false, true]) {
+      it(`should not export the partition of the model that contains a missing parent that the filter ${rejectParent ? "rejects" : "accepts"}`, async () => {
+        const { modelId, parentId, childId } =
+          await insertAndTransformAssembly();
+        const targetPartitionId = targetDb.elements.queryElementIdByCode(
+          PhysicalPartition.createCode(
+            targetDb,
+            IModel.rootSubjectId,
+            "PhysicalModel"
+          )
+        );
+        assert(targetPartitionId !== undefined);
+        withEditTxn(targetDb, "update partition", (txn) =>
+          txn.updateElement({
+            ...targetDb.elements.getElementProps(targetPartitionId),
+            userLabel: "TargetLabel",
+          })
+        );
+        await deleteInTarget(["Child", "Sibling", "Parent"]);
+        await updateSourceUserLabel(childId, "Child-Updated");
+        const onExportElement = vi.spyOn(
+          RejectingTransformer.prototype,
+          "onExportElement"
+        );
+
+        await transformRejecting(
+          rejectParent ? [parentId] : [],
+          processChanges
+        );
+
+        // The partition is unchanged in the source and is in the target, so the target's change to it is kept.
+        expect(
+          onExportElement.mock.calls.map(([element]) => element.id)
+        ).to.not.include(modelId);
+        expect(
+          targetDb.elements.getElement(targetPartitionId).userLabel
+        ).to.equal("TargetLabel");
+        expect(
+          Id64.isValid(IModelTestUtils.queryByUserLabel(targetDb, "Parent"))
+        ).to.equal(!rejectParent);
+        onExportElement.mockRestore();
+      });
+    }
+
+    it("should insert the subject, partition, and model that were deleted in the target when an element in the model is updated in the source", async () => {
+      const { modelId, childId } = await insertAndTransformAssembly("Subject");
+      const queryTargetSubjectId = () =>
+        targetDb.elements.queryElementIdByCode(
+          Subject.createCode(targetDb, IModel.rootSubjectId, "Subject")
+        );
+      const deletedSubjectId = queryTargetSubjectId();
+      assert(deletedSubjectId !== undefined);
+      withEditTxn(targetDb, "delete subject", (txn) =>
+        deleteElementTree(txn, deletedSubjectId)
+      );
+      await targetDb.pushChanges({
+        description: "delete subject",
+        retainLocks: true,
+      });
+      await updateSourceUserLabel(childId, "Child-Updated");
+      const onExportModel = vi.spyOn(
+        RejectingTransformer.prototype,
+        "onExportModel"
+      );
+
+      await transformRejecting([], processChanges);
+
+      const targetSubjectId = queryTargetSubjectId();
+      assert(targetSubjectId !== undefined);
+      const targetPartitionId = targetDb.elements.queryElementIdByCode(
+        PhysicalPartition.createCode(targetDb, targetSubjectId, "PhysicalModel")
+      );
+      assert(targetPartitionId !== undefined);
+      expect(targetDb.models.tryGetModelProps(targetPartitionId)).to.not.equal(
+        undefined
+      );
+      const targetChild = targetDb.elements.getElement(
+        IModelTestUtils.queryByUserLabel(targetDb, "Child-Updated")
+      );
+      expect(targetChild.model).to.equal(targetPartitionId);
+      expect(targetChild.parent?.id).to.equal(
+        IModelTestUtils.queryByUserLabel(targetDb, "Parent")
+      );
+      expect(targetParentIdOf("Parent")).to.equal(
+        IModelTestUtils.queryByUserLabel(targetDb, "Grandparent")
+      );
+      // The RepositoryModel contains the subject and the partition, but only the model that was deleted is exported.
+      expect(onExportModel.mock.calls.map(([model]) => model.id)).to.deep.equal(
+        [modelId]
+      );
+      onExportModel.mockRestore();
+    });
+
+    it("should insert a modeled element and its sub-model that were deleted in the target when an element in the sub-model is updated in the source", async () => {
+      const { documentListModelId, drawingId, graphicId } = await pushSource(
+        "insert drawing",
+        (txn) => {
+          const documentListModel = DocumentListModel.insert(
+            txn,
+            IModel.rootSubjectId,
+            "Documents"
+          );
+          const drawing = Drawing.insert(txn, documentListModel, "Drawing");
+          return {
+            documentListModelId: documentListModel,
+            drawingId: drawing,
+            graphicId: txn.insertElement({
+              classFullName: DrawingGraphic.classFullName,
+              model: drawing,
+              category: DrawingCategory.insert(
+                txn,
+                IModel.dictionaryId,
+                "DrawingCategory",
+                new SubCategoryAppearance()
+              ),
+              code: Code.createEmpty(),
+              userLabel: "Graphic",
+            } as GeometricElementProps),
+          };
+        }
+      );
+      await transformRejecting([]);
+      const queryTargetDrawingIds = () => [
+        ...targetDb.queryEntityIds({ from: Drawing.classFullName }),
+      ];
+      withEditTxn(targetDb, "delete drawing", (txn) =>
+        deleteElementTree(txn, queryTargetDrawingIds()[0])
+      );
+      await targetDb.pushChanges({
+        description: "delete drawing",
+        retainLocks: true,
+      });
+      await updateSourceUserLabel(graphicId, "Graphic-Updated");
+      const onExportElement = vi.spyOn(
+        RejectingTransformer.prototype,
+        "onExportElement"
+      );
+
+      await transformRejecting([], processChanges);
+
+      const targetDrawingIds = queryTargetDrawingIds();
+      expect(targetDrawingIds).to.have.lengthOf(1);
+      expect(
+        targetDb.models.tryGetModelProps(targetDrawingIds[0])
+      ).to.not.equal(undefined);
+      expect(
+        targetDb.elements.getElement(
+          IModelTestUtils.queryByUserLabel(targetDb, "Graphic-Updated")
+        ).model
+      ).to.equal(targetDrawingIds[0]);
+      // The export reaches the drawing through the unchanged model that contains it, whose partition is in the target.
+      const exportedIds = onExportElement.mock.calls.map(
+        ([element]) => element.id
+      );
+      expect(exportedIds).to.include(drawingId);
+      expect(exportedIds).to.not.include(documentListModelId);
       onExportElement.mockRestore();
     });
 

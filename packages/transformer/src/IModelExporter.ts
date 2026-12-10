@@ -2250,6 +2250,28 @@ export class ChangedInstanceIds {
   }
 
   /**
+   * Marks elements that are not in the target as inserted, with their aspects and [ElementRefersToElements]($backend) relationships.
+   * Unlike [[addCustomElementChange]], this does not mark the modeled elements of the models that contain the elements, so a modeled element that is in the target is not exported.
+   * @param elementIds The elements to mark as inserted.
+   * @param modelIds The models to mark as updated, so that the export visits their contents. An updated model that is not in the target is inserted.
+   * @internal
+   */
+  public async addMissingElementInserts(
+    elementIds: Id64Set,
+    modelIds: Iterable<Id64String>
+  ): Promise<void> {
+    for (const elementId of elementIds)
+      this.handleChange(this.element, "Inserted", elementId);
+    for (const modelId of modelIds)
+      this.handleChange(this.model, "Updated", modelId);
+    await this.markElementAspectsAsInserted(elementIds);
+    await this.markElementRelationshipsAsInserted(
+      ElementRefersToElements.classFullName,
+      elementIds
+    );
+  }
+
+  /**
    * This method should only be called inside [IModelTransformer.addCustomChanges].
    * Adds the provided change to the model changes maintained by this instance of ChangedInstanceIds.
    * If the same ECInstanceId is seen multiple times, the changedInstanceIds will be modified accordingly, i.e. if an id 'x' was updated but now we see 'x' was deleted, we will remove 'x'
