@@ -77,6 +77,20 @@ await branchDb.pushChanges({ description: "initialize branch" });
 
 Pass the same `targetScopeElementId`, or the one `initializeBranchProvenance` returns, to later synchronizations. Don't start an `EditTxn` on the branch before calling `initializeBranchProvenance`. To create a filtered branch instead of a copy, run a full transformation from the master into an empty branch iModel; that path is unchanged.
 
+## Breaking change: requires iTwin.js 5.16.1
+
+`@itwin/imodel-transformer` now requires iTwin.js 5.16.1 or later. Every `@itwin/core-*` and `@itwin/ecschema-*` peer dependency is `^5.16.1`, and the transformer throws at load time when `@itwin/core-backend` doesn't satisfy that range.
+
+iTwin.js 5.16 changes some ElementAspect writes that the transformer relies on:
+
+- Inserting an aspect whose class is missing from the target iModel now throws instead of silently doing nothing. Import or transform the schemas that define your aspect classes, for example with `processSchemas()`, before transforming elements.
+- Deleting a unique aspect no longer also deletes unique aspects of derived classes on the same element. If an element holds both a unique aspect and one of its base class, and the importer matches the derived-class aspect, it keeps that aspect's ID and leaves the base-class aspect for cleanup. Before, it deleted the base-class aspect first and, when that also deleted the matched aspect, inserted it again with a new ID.
+
+To migrate:
+
+- Upgrade all `@itwin/core-*` and `@itwin/ecschema-*` packages to 5.16.1 or later together.
+- If an application or test depends on a transformation silently skipping aspects of classes missing from the target, import those schemas first or exclude the classes with `IModelExporter.excludeElementAspectClass`.
+
 ## Breaking change: ESM-only package
 
 `@itwin/imodel-transformer` now publishes only ES modules. The `lib/cjs` output has been removed, and `lib/` contains the ESM JavaScript and declarations. The package root and `@itwin/imodel-transformer/schema-processing` remain the supported entry points.
@@ -630,9 +644,9 @@ Affected classes and methods:
 
 The `isForwardSynchronization` and `isReverseSynchronization` getters on `IModelTransformer` have been replaced with async methods `getIsForwardSynchronization()` and `getIsReverseSynchronization()`.
 
-### Requires iTwin.js 5.0 peer dependencies
+### Requires iTwin.js 5.16.1 peer dependencies
 
-This version requires iTwin.js 5.0 packages as peer dependencies.
+This version requires iTwin.js 5.16.1 or later as peer dependencies. See [Breaking change: requires iTwin.js 5.16.1](#breaking-change-requires-itwinjs-5161).
 
 ## How to migrate
 
@@ -709,7 +723,7 @@ They read existing target aspects with `getAspects`, which also returns aspects 
 | `importElementMultiAspects` with aspects of class `A` when the owner also has multi-aspects of derived class `B` | Matched `A` and `B` target aspects in order, so a `B` aspect could be updated with `A` properties or deleted as surplus.                                  | Matches only `A` target aspects. `B` aspects are changed only by props whose `classFullName` is `B`.                                                    |
 | `importElementMultiAspects` where an aspect that isn't an `ExternalSourceAspect` changed                         | Updated the target aspect at the same position in place, so it kept its ID.                                                                               | Deletes the unmatched target aspect through `onDeleteElementAspect` and inserts the changed one with a new ID. Unchanged aspects are kept in any order. |
 
-The unique-aspect deletion happens because iModel unique-aspect writes treat a class and its base or derived classes as one slot for an element. Inserting `A` replaces an existing `B`, and deleting `A` also deletes `B`. Deleting the related aspect first runs your deletion hook and keeps later deletes from removing the new aspect.
+The unique-aspect deletion happens because iModel unique-aspect inserts treat a class and its base or derived classes as one slot for an element: inserting `A` replaces an existing `B`. Deleting the related aspect first runs your deletion hook instead of letting the insert replace it silently.
 
 To migrate code that calls these methods directly:
 

@@ -156,11 +156,6 @@ export class ElementAspectCleanup {
     );
   }
 
-  /** Whether [[deleteUnretained]] would delete the aspect: it was recorded by [[collect]] and not yet retained. */
-  public isCandidate(aspectId: Id64String): boolean {
-    return this._candidateIds.has(aspectId);
-  }
-
   /** Removes an aspect from the deletion candidates because the importer reused or already deleted it. */
   public retain(aspectId: Id64String): void {
     this._candidateIds.delete(aspectId);
@@ -180,9 +175,7 @@ export class ElementAspectCleanup {
       );
     }
     for (const aspectId of candidateIds) {
-      // Before iTwin.js 5.16, deleting a unique aspect also deletes unique
-      // aspects of derived classes on the same element, so a candidate may
-      // already be gone.
+      // An overridden importer callback may already have deleted a candidate.
       const aspect = tryGetAspect(this._targetDb, aspectId);
       if (aspect !== undefined) await this._deleteAspect(aspect);
     }
