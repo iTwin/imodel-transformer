@@ -6375,6 +6375,128 @@ describe("IModelTransformerHub", () => {
       });
       await tearDown();
     });
+
+    it(`should keep the model inserted again in ${deletedIn} when a sync separated the deletes of the model and its partition, during ${syncDirection} sync and the sync back`, async () => {
+      const queryId = (db: IModelDb, userLabel: string) =>
+        IModelTestUtils.queryByUserLabel(db, userLabel);
+      const queryPartitionId = (db: IModelDb) =>
+        db.elements.queryElementIdByCode(
+          PhysicalPartition.createCode(db, IModel.rootSubjectId, "SplitModel")
+        );
+      const assertModelKept = (name: string, db: IModelDb) => {
+        const partitionId = queryPartitionId(db);
+        assert(partitionId !== undefined, `partition in ${name}`);
+        expect(
+          db.models.tryGetModelProps(partitionId),
+          `model of the partition in ${name}`
+        ).to.not.equal(undefined);
+        const elementId = queryId(db, "ModelElement");
+        expect(Id64.isValid(elementId), `ModelElement in ${name}`).to.be.true;
+        const element = db.elements.getElement(elementId);
+        expect(element.model, `ModelElement in ${name}`).to.equal(partitionId);
+        expect(
+          element.jsonProperties.updateState,
+          `ModelElement in ${name}`
+        ).to.equal(2);
+        expect(
+          Id64.isValid(queryId(db, "ModelSibling")),
+          `ModelSibling in ${name}`
+        ).to.be.false;
+      };
+
+      const timeline: Timeline = [
+        {
+          master: {
+            manualUpdate(db) {
+              withEditTxn(db, "insert model", (txn) => {
+                const modelId = PhysicalModel.insert(
+                  txn,
+                  IModel.rootSubjectId,
+                  "SplitModel"
+                );
+                for (const userLabel of ["ModelElement", "ModelSibling"])
+                  txn.insertElement({
+                    classFullName: PhysicalObject.classFullName,
+                    model: modelId,
+                    category: db.elements.queryElementIdByCode(
+                      SpatialCategory.createCode(
+                        db,
+                        IModel.dictionaryId,
+                        "SpatialCategory"
+                      )
+                    ),
+                    code: Code.createEmpty(),
+                    userLabel,
+                    jsonProperties: { updateState: 1 },
+                  } as PhysicalElementProps);
+              });
+            },
+          },
+        },
+        { branch: { branch: "master" } },
+        {
+          [deletedIn]: {
+            manualUpdate(db: IModelDb) {
+              withEditTxn(db, "delete model", (txn) => {
+                txn.deleteElement(
+                  ["ModelElement", "ModelSibling"].map((userLabel) =>
+                    queryId(db, userLabel)
+                  )
+                );
+                const partitionId = queryPartitionId(db);
+                assert(partitionId !== undefined);
+                txn.deleteModel(partitionId);
+              });
+            },
+          },
+        },
+        // This sync pushes a changeset between the two deletes, which the sync back skips.
+        { [updatedIn]: { Unrelated: 1 } },
+        { [deletedIn]: { sync: [updatedIn] } },
+        {
+          [deletedIn]: {
+            manualUpdate(db: IModelDb) {
+              withEditTxn(db, "delete partition", (txn) => {
+                const partitionId = queryPartitionId(db);
+                assert(partitionId !== undefined);
+                txn.deleteElement(partitionId);
+              });
+            },
+          },
+        },
+        {
+          [updatedIn]: {
+            manualUpdate(db: IModelDb) {
+              withEditTxn(db, "update element", (txn) =>
+                txn.updateElement({
+                  ...db.elements.getElementProps(queryId(db, "ModelElement")),
+                  jsonProperties: { updateState: 2 },
+                })
+              );
+            },
+          },
+        },
+        { [deletedIn]: { sync: [updatedIn] } },
+        {
+          assert(iModels) {
+            assertModelKept(deletedIn, iModels[deletedIn].db);
+          },
+        },
+        { [updatedIn]: { sync: [deletedIn] } },
+        {
+          assert({ master, branch }) {
+            assertModelKept("master", master.db);
+            assertModelKept("branch", branch.db);
+          },
+        },
+      ];
+
+      const { tearDown } = await runTimeline(timeline, {
+        iTwinId,
+        accessToken,
+      });
+      await tearDown();
+    });
   }
 
   for (const forceExternalSourceAspectProvenance of [true, false]) {

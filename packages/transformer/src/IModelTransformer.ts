@@ -2439,6 +2439,28 @@ export class IModelTransformer extends IModelExportHandler {
 
     const isReverseSync = await this.getIsReverseSynchronization();
 
+    // A model's deletion record has no federation GUID, and its modeled element can be deleted in a later batch,
+    // for example when a skipped changeset separates the two deletes.
+    const modeledElementFederationGuids = new Map<Id64String, string>();
+    if (processedSourceElementInserts !== undefined) {
+      const deletedModelIds = new Set<Id64String>();
+      for (const batch of deletionBatches)
+        for (const model of batch.models)
+          deletedModelIds.add(model.ecInstanceId);
+      if (deletedModelIds.size > 0)
+        for (const batch of deletionBatches)
+          for (const element of batch.elements)
+            // A model has the same ID as its modeled element.
+            if (
+              element.federationGuid &&
+              deletedModelIds.has(element.ecInstanceId)
+            )
+              modeledElementFederationGuids.set(
+                element.ecInstanceId,
+                element.federationGuid
+              );
+    }
+
     for (const batch of deletionBatches) {
       // Deletion records can only resolve targets within their own batch, so these lookups are rebuilt for each batch.
       // They cover elements and scope ESAs deleted in the source, which can no longer be read from it.
@@ -2500,10 +2522,9 @@ export class IModelTransformer extends IModelExportHandler {
           alreadyImportedModelInserts,
           processedSourceElementInserts
         );
-        // A model has the same ID as its modeled element.
         await this.keepModelRecreatedInSkippedChangeset(
           model.ecInstanceId,
-          deletedFederationGuidByElementId.get(model.ecInstanceId),
+          modeledElementFederationGuids.get(model.ecInstanceId),
           resolver,
           processedSourceElementInserts
         );
@@ -2775,7 +2796,7 @@ export class IModelTransformer extends IModelExportHandler {
    * would be deleted with its contents while its modeled element is kept.
    * See [[findElementRecreatedInSkippedChangeset]].
    * @param modeledElementFederationGuid the federation GUID of the model's modeled element, which a model's deletion
-   * record does not have. Undefined when the modeled element had none or was not deleted in the same batch.
+   * record does not have. Undefined when the modeled element had none or was not deleted in the processed changesets.
    */
   private async keepModelRecreatedInSkippedChangeset(
     sourceModelId: Id64String,
