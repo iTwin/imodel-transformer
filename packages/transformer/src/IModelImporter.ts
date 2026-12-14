@@ -52,6 +52,7 @@ import {
   ElementAspectCleanup,
   externalSourceAspectKey,
   isSameClass,
+  tryGetAspect,
 } from "./ElementAspectCleanup.js";
 import {
   EntityClass,
@@ -710,6 +711,7 @@ export class IModelImporter {
    * @note Only an existing aspect of exactly `aspectProps.classFullName` on the owner is reused, and it is updated only when its properties differ.
    * iModel unique-aspect inserts treat base and derived classes as one slot: inserting replaces an aspect of a derived class.
    * So if there is no exact match, the owner's unique aspects of a base or derived class are deleted through [[onDeleteElementAspect]] before the aspect is inserted.
+   * If there is one, those that the transformer would delete after the owner's aspects are imported are deleted before it's updated, so a unique index on the class hierarchy can't reject the update.
    * @returns the ID of the reused or inserted aspect
    */
   public async importElementUniqueAspect(
@@ -727,16 +729,25 @@ export class IModelImporter {
     const existing = uniqueAspects.find((aspect) =>
       isSameClass(aspect, aspectProps.classFullName)
     );
-    if (existing === undefined) {
-      const related = uniqueAspects.filter((aspect) =>
+    const related = uniqueAspects.filter(
+      (aspect) =>
+        !isSameClass(aspect, aspectProps.classFullName) &&
         this.areRelatedClasses(aspect.classFullName, aspectProps.classFullName)
-      );
+    );
+    if (existing === undefined) {
       // Delete related aspects first so deletion hooks run instead of the
       // insert replacing them silently.
       await this.deleteRelatedUniqueAspects(related);
       return this.onInsertElementAspect(aspectProps);
     }
     this._elementAspectCleanup.retain(existing.id);
+    // Delete related aspects that cleanup would delete anyway before the
+    // update, so a unique index on the class hierarchy can't reject it.
+    await this.deleteRelatedUniqueAspects(
+      related.filter((aspect) =>
+        this._elementAspectCleanup.isCandidate(aspect.id)
+      )
+    );
     if (hasEntityChanged(existing, aspectProps)) {
       aspectProps.id = existing.id;
       await this.onUpdateElementAspect(aspectProps);
@@ -761,13 +772,14 @@ export class IModelImporter {
     );
   }
 
-  /** Deletes unique aspects through [[onDeleteElementAspect]]. */
+  /** Deletes unique aspects through [[onDeleteElementAspect]], skipping any that an overridden callback already deleted. */
   private async deleteRelatedUniqueAspects(
     aspects: readonly ElementAspect[]
   ): Promise<void> {
-    for (const aspect of aspects) {
-      this._elementAspectCleanup.retain(aspect.id);
-      await this.onDeleteElementAspect(aspect);
+    for (const { id } of aspects) {
+      this._elementAspectCleanup.retain(id);
+      const aspect = tryGetAspect(this.targetDb, id);
+      if (aspect !== undefined) await this.onDeleteElementAspect(aspect);
     }
   }
 

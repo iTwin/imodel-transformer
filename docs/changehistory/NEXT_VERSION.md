@@ -84,7 +84,7 @@ Pass the same `targetScopeElementId`, or the one `initializeBranchProvenance` re
 iTwin.js 5.16 changes some ElementAspect writes that the transformer relies on:
 
 - Inserting an aspect whose class is missing from the target iModel now throws instead of silently doing nothing. Import or transform the schemas that define your aspect classes, for example with `processSchemas()`, before transforming elements.
-- Deleting a unique aspect no longer also deletes unique aspects of derived classes on the same element. If an element holds both a unique aspect and one of its base class, and the importer matches the derived-class aspect, it keeps that aspect's ID and leaves the base-class aspect for cleanup. Before, it deleted the base-class aspect first and, when that also deleted the matched aspect, inserted it again with a new ID.
+- Deleting a unique aspect no longer also deletes unique aspects of derived classes on the same element. If an element holds both a unique aspect and one of its base class, and the importer matches the derived-class aspect, it keeps that aspect's ID and deletes the base-class aspect before updating it. Before, when deleting the base-class aspect also deleted the matched aspect, it inserted the matched aspect again with a new ID.
 
 To migrate:
 
