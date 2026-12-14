@@ -180,9 +180,7 @@ export class ElementAspectCleanup {
       );
     }
     for (const aspectId of candidateIds) {
-      // Before iTwin.js 5.16, deleting a unique aspect also deletes unique
-      // aspects of derived classes on the same element, so a candidate may
-      // already be gone.
+      // An overridden importer callback may already have deleted a candidate.
       const aspect = tryGetAspect(this._targetDb, aspectId);
       if (aspect !== undefined) await this._deleteAspect(aspect);
     }

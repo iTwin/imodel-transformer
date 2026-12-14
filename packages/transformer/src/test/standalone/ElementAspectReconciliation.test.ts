@@ -41,9 +41,19 @@ const derivedMultiA = `${schemaName}:DerivedMultiA`;
 const derivedUniqueA = `${schemaName}:DerivedUniqueA`;
 const uniqueB = `${schemaName}:UniqueB`;
 const keyed = `${schemaName}:Keyed`;
+const keyedUnique = `${schemaName}:KeyedUnique`;
+const derivedKeyedUnique = `${schemaName}:DerivedKeyedUnique`;
+const uniqueClasses = [
+  uniqueA,
+  derivedUniqueA,
+  uniqueB,
+  keyedUnique,
+  derivedKeyedUnique,
+];
 
 // Derived classes are declared first so their ECClassIds sort before their base classes.
-// Keyed.Value has a unique index, so no two Keyed aspects may hold the same value.
+// Keyed.Value and KeyedUnique.Value have unique indexes, so no two aspects of
+// the class or its derived classes may hold the same value.
 const schemaXml = `<?xml version="1.0" encoding="UTF-8"?>
 <ECSchema schemaName="${schemaName}" alias="ar" version="01.00.00" xmlns="http://www.bentley.com/schemas/Bentley.ECXML.3.1">
   <ECSchemaReference name="BisCore" version="01.00.04" alias="bis"/>
@@ -54,8 +64,28 @@ const schemaXml = `<?xml version="1.0" encoding="UTF-8"?>
   <ECEntityClass typeName="DerivedUniqueA">
     <BaseClass>UniqueA</BaseClass>
   </ECEntityClass>
+  <ECEntityClass typeName="DerivedKeyedUnique">
+    <BaseClass>KeyedUnique</BaseClass>
+  </ECEntityClass>
   <ECEntityClass typeName="UniqueA">
     <BaseClass>bis:ElementUniqueAspect</BaseClass>
+    <ECProperty propertyName="Value" typeName="string"/>
+  </ECEntityClass>
+  <ECEntityClass typeName="KeyedUnique">
+    <BaseClass>bis:ElementUniqueAspect</BaseClass>
+    <ECCustomAttributes>
+      <DbIndexList xmlns="ECDbMap.02.00.00">
+        <Indexes>
+          <DbIndex>
+            <Name>uix_ar_KeyedUnique_Value</Name>
+            <IsUnique>True</IsUnique>
+            <Properties>
+              <string>Value</string>
+            </Properties>
+          </DbIndex>
+        </Indexes>
+      </DbIndexList>
+    </ECCustomAttributes>
     <ECProperty propertyName="Value" typeName="string"/>
   </ECEntityClass>
   <ECEntityClass typeName="UniqueB">
@@ -175,7 +205,7 @@ function insertAspect(
   ownerId: Id64String,
   value: string
 ): Id64String {
-  const element = [uniqueA, derivedUniqueA, uniqueB].includes(classFullName)
+  const element = uniqueClasses.includes(classFullName)
     ? new ElementOwnsUniqueAspect(ownerId)
     : new ElementOwnsMultiAspects(ownerId);
   return txn.insertAspect({
@@ -770,10 +800,31 @@ describe("ElementAspect reconciliation", () => {
 
     const second = await transform();
     expectTargetMatchesSource(second.targetOwners);
-    // Before iTwin.js 5.16, deleting the base-class aspect also deletes the
-    // derived one, which is inserted again with a new ID.
-    const keptId = tryGetAspect(targetDb, derivedId) !== undefined;
-    expectAspectWrites(second.importer, keptId ? 0 : 1, 0, 1);
+    expectAspectWrites(second.importer, 0, 0, 1);
+    expect(tryGetAspect(targetDb, derivedId)).to.not.be.undefined;
+  });
+
+  it("deletes an obsolete base-class unique aspect before updating the derived one", async () => {
+    const first = await transform();
+    const targetOwner = first.targetOwners[0];
+    // KeyedUnique.Value is unique across the hierarchy, so the update to "A"
+    // only succeeds if the base-class aspect holding "A" is deleted first.
+    const derivedId = withEditTxn(
+      targetDb,
+      "add keyed unique aspects",
+      (txn) => {
+        insertAspect(txn, keyedUnique, targetOwner, "A");
+        return insertAspect(txn, derivedKeyedUnique, targetOwner, "B");
+      }
+    );
+    withEditTxn(sourceDb, "add derived keyed unique aspect", (txn) =>
+      insertAspect(txn, derivedKeyedUnique, owners[0], "A")
+    );
+
+    const second = await transform();
+    expectTargetMatchesSource(second.targetOwners);
+    expectAspectWrites(second.importer, 0, 1, 1);
+    expect(tryGetAspect(targetDb, derivedId)).to.not.be.undefined;
   });
 
   it("finds related unique aspects without querying the class hierarchy", async () => {

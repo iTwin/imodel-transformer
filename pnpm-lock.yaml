@@ -7,32 +7,32 @@ settings:
 catalogs:
   default:
     '@itwin/build-tools':
-      specifier: ^5.16.0
-      version: 5.16.0
+      specifier: ^5.16.1
+      version: 5.16.1
     '@itwin/core-backend':
-      specifier: ^5.16.0
-      version: 5.16.0
+      specifier: ^5.16.1
+      version: 5.16.1
     '@itwin/core-bentley':
-      specifier: ^5.16.0
-      version: 5.16.0
+      specifier: ^5.16.1
+      version: 5.16.1
     '@itwin/core-common':
-      specifier: ^5.16.0
-      version: 5.16.0
+      specifier: ^5.16.1
+      version: 5.16.1
     '@itwin/core-geometry':
-      specifier: ^5.16.0
-      version: 5.16.0
+      specifier: ^5.16.1
+      version: 5.16.1
     '@itwin/core-quantity':
-      specifier: ^5.16.0
-      version: 5.16.0
+      specifier: ^5.16.1
+      version: 5.16.1
     '@itwin/ecschema-editing':
-      specifier: 5.16.0
-      version: 5.16.0
+      specifier: 5.16.1
+      version: 5.16.1
     '@itwin/ecschema-locaters':
-      specifier: 5.16.0
-      version: 5.16.0
+      specifier: 5.16.1
+      version: 5.16.1
     '@itwin/ecschema-metadata':
-      specifier: ^5.16.0
-      version: 5.16.0
+      specifier: ^5.16.1
+      version: 5.16.1
     '@itwin/imodels-access-backend':
       specifier: ^6.0.2
       version: 6.1.3
@@ -100,10 +100,10 @@ importers:
     devDependencies:
       '@itwin/build-tools':
         specifier: 'catalog:'
-        version: 5.16.0(@types/node@22.20.4)(mocha@11.8.0)
+        version: 5.16.1(@types/node@22.20.4)(mocha@11.8.0)
       '@itwin/core-backend':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.4
@@ -121,22 +121,22 @@ importers:
         version: link:../performance-scripts
       '@itwin/core-backend':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))
       '@itwin/core-bentley':
         specifier: 'catalog:'
-        version: 5.16.0
+        version: 5.16.1
       '@itwin/core-common':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)
       '@itwin/core-geometry':
         specifier: 'catalog:'
-        version: 5.16.0
+        version: 5.16.1
       '@itwin/core-quantity':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)
+        version: 5.16.1(@itwin/core-bentley@5.16.1)
       '@itwin/ecschema-metadata':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))
       '@itwin/imodel-transformer':
         specifier: workspace:*
         version: link:../transformer
@@ -145,16 +145,16 @@ importers:
         version: link:../test-utils
       '@itwin/imodels-access-backend':
         specifier: 'catalog:'
-        version: 6.1.3(@itwin/core-backend@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))))(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))
+        version: 6.1.3(@itwin/core-backend@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))))(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))
       '@itwin/imodels-access-common':
         specifier: 'catalog:'
-        version: 6.1.3(@itwin/core-bentley@5.16.0)(@itwin/imodels-client-management@6.2.2)
+        version: 6.1.3(@itwin/core-bentley@5.16.1)(@itwin/imodels-client-management@6.2.2)
       '@itwin/imodels-client-authoring':
         specifier: 'catalog:'
         version: 6.2.2
       '@itwin/node-cli-authorization':
         specifier: 'catalog:'
-        version: 3.1.1(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)
+        version: 3.1.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)
       '@itwin/object-storage-azure':
         specifier: 'catalog:'
         version: 3.1.3
@@ -164,13 +164,13 @@ importers:
     devDependencies:
       '@itwin/build-tools':
         specifier: 'catalog:'
-        version: 5.16.0(@types/node@22.20.4)(mocha@11.8.0)
+        version: 5.16.1(@types/node@22.20.4)(mocha@11.8.0)
       '@itwin/oidc-signin-tool':
         specifier: ^6.0.0
-        version: 6.1.1(@itwin/core-bentley@5.16.0)(@itwin/service-authorization@2.1.3(@itwin/core-bentley@5.16.0))
+        version: 6.1.1(@itwin/core-bentley@5.16.1)(@itwin/service-authorization@2.1.3(@itwin/core-bentley@5.16.1))
       '@itwin/service-authorization':
         specifier: ^2.1.2
-        version: 2.1.3(@itwin/core-bentley@5.16.0)
+        version: 2.1.3(@itwin/core-bentley@5.16.1)
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.4
@@ -188,25 +188,25 @@ importers:
     dependencies:
       '@itwin/core-backend':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))
       '@itwin/core-bentley':
         specifier: 'catalog:'
-        version: 5.16.0
+        version: 5.16.1
       '@itwin/core-common':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)
       '@itwin/core-geometry':
         specifier: 'catalog:'
-        version: 5.16.0
+        version: 5.16.1
       '@itwin/imodel-transformer':
         specifier: workspace:*
         version: link:../transformer
       '@itwin/imodels-access-backend':
         specifier: 'catalog:'
-        version: 6.1.3(@itwin/core-backend@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))))(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))
+        version: 6.1.3(@itwin/core-backend@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))))(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))
       '@itwin/imodels-access-common':
         specifier: 'catalog:'
-        version: 6.1.3(@itwin/core-bentley@5.16.0)(@itwin/imodels-client-management@6.2.2)
+        version: 6.1.3(@itwin/core-bentley@5.16.1)(@itwin/imodels-client-management@6.2.2)
       '@itwin/imodels-client-authoring':
         specifier: 'catalog:'
         version: 6.2.2
@@ -215,7 +215,7 @@ importers:
         version: 6.2.2
       '@itwin/node-cli-authorization':
         specifier: 'catalog:'
-        version: 3.1.1(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)
+        version: 3.1.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)
       '@itwin/object-storage-azure':
         specifier: 'catalog:'
         version: 3.1.3
@@ -228,7 +228,7 @@ importers:
         version: link:../performance-scripts
       '@itwin/build-tools':
         specifier: 'catalog:'
-        version: 5.16.0(@types/node@22.20.4)(mocha@11.8.0)
+        version: 5.16.1(@types/node@22.20.4)(mocha@11.8.0)
       '@itwin/imodel-transformer-test-utils':
         specifier: workspace:*
         version: link:../test-utils
@@ -255,13 +255,13 @@ importers:
     devDependencies:
       '@itwin/build-tools':
         specifier: 'catalog:'
-        version: 5.16.0(@types/node@22.20.4)(mocha@11.8.0)
+        version: 5.16.1(@types/node@22.20.4)(mocha@11.8.0)
       '@itwin/core-backend':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))
       '@itwin/core-bentley':
         specifier: 'catalog:'
-        version: 5.16.0
+        version: 5.16.1
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.4
@@ -280,31 +280,31 @@ importers:
     devDependencies:
       '@itwin/build-tools':
         specifier: 'catalog:'
-        version: 5.16.0(@types/node@22.20.4)(mocha@11.8.0)
+        version: 5.16.1(@types/node@22.20.4)(mocha@11.8.0)
       '@itwin/core-backend':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))
       '@itwin/core-bentley':
         specifier: 'catalog:'
-        version: 5.16.0
+        version: 5.16.1
       '@itwin/core-common':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)
       '@itwin/core-geometry':
         specifier: 'catalog:'
-        version: 5.16.0
+        version: 5.16.1
       '@itwin/core-quantity':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)
+        version: 5.16.1(@itwin/core-bentley@5.16.1)
       '@itwin/ecschema-editing':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))
       '@itwin/ecschema-locaters':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))
+        version: 5.16.1(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))
       '@itwin/ecschema-metadata':
         specifier: 'catalog:'
-        version: 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))
+        version: 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))
       '@itwin/imodel-transformer-test-utils':
         specifier: workspace:*
         version: link:../test-utils
@@ -412,8 +412,8 @@ packages:
     resolution: {integrity: sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA==}
     engines: {node: '>=18'}
 
-  '@bentley/imodeljs-native@5.16.44':
-    resolution: {integrity: sha512-bbrQLo2YCG1E1bhHA915v8SV+4o7i65w7QTBNUFGr9HXABYKMHTobMmwtDwh6VoHFNqrbrDD758QlvmYLuXk2Q==}
+  '@bentley/imodeljs-native@5.16.46':
+    resolution: {integrity: sha512-isjj5Hq/bb2vCeWQwm6Jp3stY6DnIzGsoNZYhwCtkujF/hvBdQqOwwiZdCKqnJN4B0QWI1eAe3pB6GJXcuh2DQ==}
 
   '@emnapi/core@1.11.1':
     resolution: {integrity: sha512-RSvbQmHzdKzNsLYa/wHrbc3KN4sYLKAdPZxqiM2HATqv/SBk2/ENSHpvXGaLOMcsAyz0poEGqkmmKYG3OWiJEQ==}
@@ -522,8 +522,11 @@ packages:
     resolution: {integrity: sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA==}
     engines: {node: '>=12'}
 
-  '@itwin/build-tools@5.16.0':
-    resolution: {integrity: sha512-syulynId4K7WUNXMM43QnyVSXJTFkr9Poeu6LlUt0QwY1gO9qM/NFhphy4H7JykfrDPTnDWPrR2OtVKNLkyt8g==}
+  '@isaacs/nonrecursive-glob-match@1.1.0':
+    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+
+  '@itwin/build-tools@5.16.1':
+    resolution: {integrity: sha512-WFAkyOT3ah99/zEtcsFynKOuO3wY0F2qwTIGwYmhJ5TQgjV9zfwqweZz6PujxqXr8jGwnEb+M1cHY7JTyh7mTg==}
     hasBin: true
     peerDependencies:
       mocha: ^11.1.0
@@ -551,54 +554,54 @@ packages:
       reflect-metadata:
         optional: true
 
-  '@itwin/core-backend@5.16.0':
-    resolution: {integrity: sha512-32UUolYvN26zQVEXO7NftoTiM7R4FWKsxRJkA6TxdV1UYE+fT562b0Vg5bCUEcGt6ya3isKe1oDnEUIawv1yYQ==}
+  '@itwin/core-backend@5.16.1':
+    resolution: {integrity: sha512-8AWcj6K/lxb+epnhO2LUbAqxjTF3CEOzvTv8iKcwp0xMCFMX5o6AU9dsRAE+6ZBFfLZp45Pn+6Tzy2mtwg6zuw==}
     engines: {node: ^20.0.0 || ^22.0.0 || ^24.0.0 || ^26.0.0}
     peerDependencies:
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-common': 5.16.0
-      '@itwin/core-geometry': 5.16.0
-      '@itwin/core-quantity': 5.16.0
-      '@itwin/ecschema-metadata': 5.16.0
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-common': 5.16.1
+      '@itwin/core-geometry': 5.16.1
+      '@itwin/core-quantity': 5.16.1
+      '@itwin/ecschema-metadata': 5.16.1
       '@opentelemetry/api': ^1.0.4
     peerDependenciesMeta:
       '@opentelemetry/api':
         optional: true
 
-  '@itwin/core-bentley@5.16.0':
-    resolution: {integrity: sha512-aGgqAoAITtKstS/GUnNsXNKWEL+a5zH3fYnt3eBnR9eykCG+96FZX+K8JjwnlC3nXKtZ4ewjDS+7U2kltpEflQ==}
+  '@itwin/core-bentley@5.16.1':
+    resolution: {integrity: sha512-stSZr9gLEeCN3HYvIRkIkHvxB6GjwXWlGIYBlcJariIOdjd5KXcv1dhffZFrtBohgW/I3iXoPcrsBUlsmRGe8g==}
 
-  '@itwin/core-common@5.16.0':
-    resolution: {integrity: sha512-DxfMqUHT7+PPAi1Q1gl7Ks/sGAm/3kLDHFR16ieCfqieWlTZAvkdNoFbI0xIKr68dTMlI9QiUCL0cEZHcpKIOg==}
+  '@itwin/core-common@5.16.1':
+    resolution: {integrity: sha512-brquy+2uJtickN/qFY008cHAV+ul9yqmFkfHWRy/GevfOUHroH29XqvxbPoVhmQFBzEzKeEsmjXNZh833sonGA==}
     peerDependencies:
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-geometry': 5.16.0
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-geometry': 5.16.1
 
-  '@itwin/core-geometry@5.16.0':
-    resolution: {integrity: sha512-+8KH7sVfc2todrQewqd7eNFy6wpjxAzsWUaQ0LbG+AZFBwej+CEWsoY8HQI/Xs8DGFAKr312kL18uvPe3yFL0A==}
+  '@itwin/core-geometry@5.16.1':
+    resolution: {integrity: sha512-NGqT4glaWvnhGl0dlYU/mBh3MVl0OTahUhNcO7Exl39KgYpDSyXlRqqaG4w3Vl2YX9qwFnyQoey2X3gEKlhg5Q==}
 
-  '@itwin/core-quantity@5.16.0':
-    resolution: {integrity: sha512-xLfoa6iOlu53bZB9ZEEkRhbdFBMo9Kq2e2Cn/jJr0eHnNCcmnHm2ZgNI4h+PeemKr3yoCc17GpYaWYH01jfF4A==}
+  '@itwin/core-quantity@5.16.1':
+    resolution: {integrity: sha512-Q+CtPyDKdxNUqbc9d596zciLIy5lNSmfhm2l5LbKAs5CdLzoD92nyuBh8Vh25bjNaL+YPbUVhOm8RRErOUF62w==}
     peerDependencies:
-      '@itwin/core-bentley': 5.16.0
+      '@itwin/core-bentley': 5.16.1
 
-  '@itwin/ecschema-editing@5.16.0':
-    resolution: {integrity: sha512-hBmqr0dRjEJli/jkUU9dblD25bbBTboKc4mnCTlukMS6jFpgs5ooAhC6pgLRdKw6Om3y76FfzIdCWVS6ErMkGw==}
+  '@itwin/ecschema-editing@5.16.1':
+    resolution: {integrity: sha512-4Njtd7hDsIuD0okLp7Ggd0DhbqrqQawO3qYspLGedQHygwhIKv/1h01ZOBBqaZgR/ZokjcZQee+4vOZ/UoTvQg==}
     peerDependencies:
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-quantity': 5.16.0
-      '@itwin/ecschema-metadata': 5.16.0
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-quantity': 5.16.1
+      '@itwin/ecschema-metadata': 5.16.1
 
-  '@itwin/ecschema-locaters@5.16.0':
-    resolution: {integrity: sha512-+qZD0OqH2tOlED1A1EPhpjfCKDtMt7fXm/T+77lT6zqj3258iGRqNNkxPrfwO+3Z+yXPNeffIPz0gTKlR7gT0w==}
+  '@itwin/ecschema-locaters@5.16.1':
+    resolution: {integrity: sha512-6VTtA9DQrcBdWi3cGq2u1zhMNIZDtnBf1aaJ8wEkDjeV2GxFMWQhhdUjZE0CVKC7xWM16jyeTijMF2zWlNnffg==}
     peerDependencies:
-      '@itwin/ecschema-metadata': 5.16.0
+      '@itwin/ecschema-metadata': 5.16.1
 
-  '@itwin/ecschema-metadata@5.16.0':
-    resolution: {integrity: sha512-3ldtOlrBduHE9WvuqoTGSgADHZxhMrht3NEkO9ymM7U/dvX8opUmipS3NCMJ0S22AF6I7iqNIUl6OjoAyykw1g==}
+  '@itwin/ecschema-metadata@5.16.1':
+    resolution: {integrity: sha512-i29aVGutpmAhvPexfwFmjTmsB911OCa7l2DOONTom0OgrVTPP7JosUdeWhaRzq0Phhm8ynrSoBY924G1PgScZA==}
     peerDependencies:
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-quantity': 5.16.0
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-quantity': 5.16.1
 
   '@itwin/eslint-plugin@6.1.0':
     resolution: {integrity: sha512-4HDfTmenGSQfL8o8Cr1tKavF2ZQsKEjF31e8pZUPv4QMUZCTr5Gt+lALNLPO4huRJo9e5rasUB/vq0MCBD0t4Q==}
@@ -2228,6 +2231,11 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+
+  glob@14.0.9:
+    resolution: {integrity: sha512-b/6Wnp44YaDWEjgsUduPeOq2X/1/ZvhRpSOwKI5+QpCtLKGpCydMXuQDcmiqFOVosTOoI+g7vXwZrmpz9bU9Lw==}
+    engines: {node: 18 || 20 || >=22}
 
   globals@14.0.0:
     resolution: {integrity: sha512-oahGvuMGQlPw/ivIYBjVSrWAfWLBeku5tpPE2fOPLi+WHffIWbuh2tCjhyQhTBPMf5E9jDEH4FOmTYgYwbKwtQ==}
@@ -2934,6 +2942,10 @@ packages:
     resolution: {integrity: sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==}
     engines: {node: 18 || 20 || >=22}
 
+  minimatch@11.0.12:
+    resolution: {integrity: sha512-dGyog28vhmnAFXZovYZ1g2HRZoWBXiVSkNSttBGkPU/1u33JN7ZX/iY+xsXbrDcTkkFfeG9kLrJ89IuHZvoxRg==}
+    engines: {node: 20 || >=22}
+
   minimatch@3.1.5:
     resolution: {integrity: sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w==}
 
@@ -3181,6 +3193,10 @@ packages:
     resolution: {integrity: sha512-3O/iVVsJAPsOnpwWIeD+d6z/7PmqApyQePUtCndjatj/9I5LylHvt5qluFaBT3I5h3r1ejfR056c+FCv+NnNXg==}
     engines: {node: 18 || 20 || >=22}
 
+  path-scurry@3.0.3:
+    resolution: {integrity: sha512-Ie3c3F+7WJOUCr0r8V8uEunY5Sj4PGFDoBZvFw7JmHJs/+H5GZK+GsIM8tHMcZy7c27Zj+U1NOcVzqlC7tBJpg==}
+    engines: {node: 18 || 20 || >=22}
+
   path-to-regexp@0.1.13:
     resolution: {integrity: sha512-A/AGNMFN3c8bOlvV9RreMdrv7jsmF9XIfDeCd87+I8RNg6s78BhJxMu69NEMHBSJFxKidViTEdruRwEk/WIKqA==}
 
@@ -3354,8 +3370,8 @@ packages:
     resolution: {integrity: sha512-l0OE8wL34P4nJH/H2ffoaniAokM2qSmrtXHmlpvYr5AVVX8msAyW0l8NVJFDxlSK4u3Uh/f41cQheDVdnYijwQ==}
     hasBin: true
 
-  rimraf@6.1.3:
-    resolution: {integrity: sha512-LKg+Cr2ZF61fkcaK1UdkH2yEBBKnYjTyWzTJT6KNPcSPaiT7HSdhtMXQuN5wkTX0Xu72KQ1l8S42rlmexS2hSA==}
+  rimraf@6.1.4:
+    resolution: {integrity: sha512-Fk3reQDVPZUMbEm7Zwxz03BWQMW3V5buSk9aU8OckTrO8A1nQtbqvYsAantGNermwsIsXcuOBqcoJ3HuMELctw==}
     engines: {node: 20 || >=22}
     hasBin: true
 
@@ -4154,7 +4170,7 @@ snapshots:
 
   '@bcoe/v8-coverage@1.0.2': {}
 
-  '@bentley/imodeljs-native@5.16.44': {}
+  '@bentley/imodeljs-native@5.16.46': {}
 
   '@emnapi/core@1.11.1':
     dependencies:
@@ -4306,7 +4322,9 @@ snapshots:
       wrap-ansi: 8.1.0
       wrap-ansi-cjs: wrap-ansi@7.0.0
 
-  '@itwin/build-tools@5.16.0(@types/node@22.20.4)(mocha@11.8.0)':
+  '@isaacs/nonrecursive-glob-match@1.1.0': {}
+
+  '@itwin/build-tools@5.16.1(@types/node@22.20.4)(mocha@11.8.0)':
     dependencies:
       '@microsoft/api-extractor': 7.58.13(@types/node@22.20.4)
       chalk: 3.0.0
@@ -4314,7 +4332,7 @@ snapshots:
       cross-spawn: 7.1.2
       fs-extra: 8.1.0
       mocha-junit-reporter: 2.2.1(mocha@11.8.0)
-      rimraf: 6.1.3
+      rimraf: 6.1.4
       tree-kill: 1.2.2
       typedoc: 0.28.20(typescript@5.6.3)
       typedoc-plugin-merge-modules: 7.0.0(typedoc@0.28.20(@typescript/typescript6@6.0.2))
@@ -4343,15 +4361,15 @@ snapshots:
 
   '@itwin/cloud-agnostic-core@3.1.3': {}
 
-  '@itwin/core-backend@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))':
+  '@itwin/core-backend@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))':
     dependencies:
       '@azure/storage-blob': 12.34.0
-      '@bentley/imodeljs-native': 5.16.44
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-common': 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)
-      '@itwin/core-geometry': 5.16.0
-      '@itwin/core-quantity': 5.16.0(@itwin/core-bentley@5.16.0)
-      '@itwin/ecschema-metadata': 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))
+      '@bentley/imodeljs-native': 5.16.46
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-common': 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)
+      '@itwin/core-geometry': 5.16.1
+      '@itwin/core-quantity': 5.16.1(@itwin/core-bentley@5.16.1)
+      '@itwin/ecschema-metadata': 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))
       '@itwin/object-storage-azure': 3.1.3
       form-data: 4.0.6
       fs-extra: 8.1.0
@@ -4369,41 +4387,41 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@itwin/core-bentley@5.16.0': {}
+  '@itwin/core-bentley@5.16.1': {}
 
-  '@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)':
+  '@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)':
     dependencies:
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-geometry': 5.16.0
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-geometry': 5.16.1
       flatbuffers: 1.12.0
       js-base64: 3.9.6
 
-  '@itwin/core-geometry@5.16.0':
+  '@itwin/core-geometry@5.16.1':
     dependencies:
-      '@itwin/core-bentley': 5.16.0
+      '@itwin/core-bentley': 5.16.1
       flatbuffers: 1.12.0
 
-  '@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)':
+  '@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)':
     dependencies:
-      '@itwin/core-bentley': 5.16.0
+      '@itwin/core-bentley': 5.16.1
 
-  '@itwin/ecschema-editing@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))':
+  '@itwin/ecschema-editing@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))':
     dependencies:
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-quantity': 5.16.0(@itwin/core-bentley@5.16.0)
-      '@itwin/ecschema-metadata': 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-quantity': 5.16.1(@itwin/core-bentley@5.16.1)
+      '@itwin/ecschema-metadata': 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))
 
-  '@itwin/ecschema-locaters@5.16.0(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))':
+  '@itwin/ecschema-locaters@5.16.1(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))':
     dependencies:
-      '@itwin/ecschema-metadata': 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))
+      '@itwin/ecschema-metadata': 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))
       '@xmldom/xmldom': 0.8.15
       fs-extra: 8.1.0
-      glob: 13.0.6
+      glob: 14.0.9
 
-  '@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))':
+  '@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))':
     dependencies:
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-quantity': 5.16.0(@itwin/core-bentley@5.16.0)
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-quantity': 5.16.1(@itwin/core-bentley@5.16.1)
 
   '@itwin/eslint-plugin@6.1.0(@typescript/typescript6@6.0.2)(eslint@9.39.5)':
     dependencies:
@@ -4426,12 +4444,12 @@ snapshots:
       - eslint-import-resolver-webpack
       - supports-color
 
-  '@itwin/imodels-access-backend@6.1.3(@itwin/core-backend@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))))(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))':
+  '@itwin/imodels-access-backend@6.1.3(@itwin/core-backend@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))))(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))':
     dependencies:
-      '@itwin/core-backend': 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-common@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0))(@itwin/core-geometry@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0))(@itwin/ecschema-metadata@5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-quantity@5.16.0(@itwin/core-bentley@5.16.0)))
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-common': 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)
-      '@itwin/imodels-access-common': 6.1.3(@itwin/core-bentley@5.16.0)(@itwin/imodels-client-management@6.2.2)
+      '@itwin/core-backend': 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-common@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1))(@itwin/core-geometry@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1))(@itwin/ecschema-metadata@5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-quantity@5.16.1(@itwin/core-bentley@5.16.1)))
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-common': 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)
+      '@itwin/imodels-access-common': 6.1.3(@itwin/core-bentley@5.16.1)(@itwin/imodels-client-management@6.2.2)
       '@itwin/imodels-client-authoring': 6.2.2
       '@itwin/imodels-client-management': 6.2.2
       '@itwin/object-storage-azure': 3.1.3
@@ -4445,9 +4463,9 @@ snapshots:
       - reflect-metadata
       - supports-color
 
-  '@itwin/imodels-access-common@6.1.3(@itwin/core-bentley@5.16.0)(@itwin/imodels-client-management@6.2.2)':
+  '@itwin/imodels-access-common@6.1.3(@itwin/core-bentley@5.16.1)(@itwin/imodels-client-management@6.2.2)':
     dependencies:
-      '@itwin/core-bentley': 5.16.0
+      '@itwin/core-bentley': 5.16.1
       '@itwin/imodels-client-management': 6.2.2
 
   '@itwin/imodels-client-authoring@6.2.2':
@@ -4467,10 +4485,10 @@ snapshots:
       - debug
       - supports-color
 
-  '@itwin/node-cli-authorization@3.1.1(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)':
+  '@itwin/node-cli-authorization@3.1.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)':
     dependencies:
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/core-common': 5.16.0(@itwin/core-bentley@5.16.0)(@itwin/core-geometry@5.16.0)
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/core-common': 5.16.1(@itwin/core-bentley@5.16.1)(@itwin/core-geometry@5.16.1)
       '@openid/appauth': 1.3.2
       node-persist: 3.1.3
       open: 10.2.0
@@ -4510,11 +4528,11 @@ snapshots:
       - encoding
       - supports-color
 
-  '@itwin/oidc-signin-tool@6.1.1(@itwin/core-bentley@5.16.0)(@itwin/service-authorization@2.1.3(@itwin/core-bentley@5.16.0))':
+  '@itwin/oidc-signin-tool@6.1.1(@itwin/core-bentley@5.16.1)(@itwin/service-authorization@2.1.3(@itwin/core-bentley@5.16.1))':
     dependencies:
       '@itwin/certa': 5.13.6
-      '@itwin/core-bentley': 5.16.0
-      '@itwin/service-authorization': 2.1.3(@itwin/core-bentley@5.16.0)
+      '@itwin/core-bentley': 5.16.1
+      '@itwin/service-authorization': 2.1.3(@itwin/core-bentley@5.16.1)
       '@playwright/test': 1.56.1
       dotenv: 10.0.0
       dotenv-expand: 12.0.3
@@ -4527,9 +4545,9 @@ snapshots:
     dependencies:
       fs-extra: 8.1.0
 
-  '@itwin/service-authorization@2.1.3(@itwin/core-bentley@5.16.0)':
+  '@itwin/service-authorization@2.1.3(@itwin/core-bentley@5.16.1)':
     dependencies:
-      '@itwin/core-bentley': 5.16.0
+      '@itwin/core-bentley': 5.16.1
       jsonwebtoken: 9.0.3
       jwks-rsa: 3.2.2
     transitivePeerDependencies:
@@ -6287,6 +6305,12 @@ snapshots:
       minipass: 7.1.3
       path-scurry: 2.0.2
 
+  glob@14.0.9:
+    dependencies:
+      minimatch: 11.0.12
+      minipass: 7.1.3
+      path-scurry: 3.0.3
+
   globals@14.0.0: {}
 
   globalthis@1.0.4:
@@ -6993,6 +7017,11 @@ snapshots:
     dependencies:
       brace-expansion: 5.0.12
 
+  minimatch@11.0.12:
+    dependencies:
+      '@isaacs/nonrecursive-glob-match': 1.1.0
+      brace-expansion: 5.0.12
+
   minimatch@3.1.5:
     dependencies:
       brace-expansion: 1.1.21
@@ -7254,6 +7283,11 @@ snapshots:
       lru-cache: 11.5.1
       minipass: 7.1.3
 
+  path-scurry@3.0.3:
+    dependencies:
+      lru-cache: 11.5.1
+      minipass: 7.1.3
+
   path-to-regexp@0.1.13: {}
 
   path-type@4.0.0: {}
@@ -7431,9 +7465,9 @@ snapshots:
     dependencies:
       glob: 10.5.0
 
-  rimraf@6.1.3:
+  rimraf@6.1.4:
     dependencies:
-      glob: 13.0.6
+      glob: 14.0.9
       package-json-from-dist: 1.0.1
 
   rolldown@1.1.5:

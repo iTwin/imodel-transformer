@@ -709,9 +709,9 @@ export class IModelImporter {
 
   /** Import an ElementUniqueAspect into the target iModel.
    * @note Only an existing aspect of exactly `aspectProps.classFullName` on the owner is reused, and it is updated only when its properties differ.
-   * iModel unique-aspect writes treat base and derived classes as one slot: inserting replaces an aspect of a derived class, and deleting an aspect of a base class can also delete derived ones (it does before iTwin.js 5.16).
+   * iModel unique-aspect inserts treat base and derived classes as one slot: inserting replaces an aspect of a derived class.
    * So if there is no exact match, the owner's unique aspects of a base or derived class are deleted through [[onDeleteElementAspect]] before the aspect is inserted.
-   * If there is one, base-class aspects that the transformer would delete after the owner's aspects are imported are deleted first, and the aspect is inserted again if that deleted it too.
+   * If there is one, those that the transformer would delete after the owner's aspects are imported are deleted before it's updated, so a unique index on the class hierarchy can't reject the update.
    * @returns the ID of the reused or inserted aspect
    */
   public async importElementUniqueAspect(
@@ -735,25 +735,19 @@ export class IModelImporter {
         this.areRelatedClasses(aspect.classFullName, aspectProps.classFullName)
     );
     if (existing === undefined) {
-      // Delete related aspects first so deletion hooks run and later deletions
-      // cannot remove the new aspect.
+      // Delete related aspects first so deletion hooks run instead of the
+      // insert replacing them silently.
       await this.deleteRelatedUniqueAspects(related);
       return this.onInsertElementAspect(aspectProps);
     }
     this._elementAspectCleanup.retain(existing.id);
-    // Deleting a base-class aspect after the import could also delete the
-    // matched aspect, so delete it now. Derived-class aspects can be left for
-    // the cleanup because deleting them doesn't affect a base class.
-    const doomedBases = related.filter(
-      (aspect) =>
-        this._elementAspectCleanup.isCandidate(aspect.id) &&
-        this.isBaseClassOf(aspect.classFullName, aspectProps.classFullName)
+    // Delete related aspects that cleanup would delete anyway before the
+    // update, so a unique index on the class hierarchy can't reject it.
+    await this.deleteRelatedUniqueAspects(
+      related.filter((aspect) =>
+        this._elementAspectCleanup.isCandidate(aspect.id)
+      )
     );
-    if (doomedBases.length > 0) {
-      await this.deleteRelatedUniqueAspects(doomedBases);
-      if (tryGetAspect(this.targetDb, existing.id) === undefined)
-        return this.onInsertElementAspect(aspectProps);
-    }
     if (hasEntityChanged(existing, aspectProps)) {
       aspectProps.id = existing.id;
       await this.onUpdateElementAspect(aspectProps);
@@ -778,7 +772,7 @@ export class IModelImporter {
     );
   }
 
-  /** Deletes unique aspects through [[onDeleteElementAspect]], skipping any that deleting an aspect of a base class already deleted. */
+  /** Deletes unique aspects through [[onDeleteElementAspect]], skipping any that an overridden callback already deleted. */
   private async deleteRelatedUniqueAspects(
     aspects: readonly ElementAspect[]
   ): Promise<void> {

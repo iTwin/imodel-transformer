@@ -1,0 +1,7 @@
+{
+  "type": "major",
+  "comment": "Require iTwin.js 5.16.1 peer dependencies and develop against iTwin.js 5.16.1. IModelImporter.importElementUniqueAspect no longer deletes a base-class unique aspect early when it matches a derived-class aspect, since iTwin.js 5.16 no longer deletes derived unique aspects with their base; see NEXT_VERSION.md for migration.",
+  "packageName": "@itwin/imodel-transformer",
+  "email": "44824788+DanRod1999@users.noreply.github.com",
+  "dependentChangeType": "patch"
+}
