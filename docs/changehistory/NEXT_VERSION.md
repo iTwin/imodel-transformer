@@ -90,6 +90,12 @@ To migrate:
 - Node.js 22.12.x prints a one-time `ExperimentalWarning` when a CommonJS module calls `require()` on an ES module. Node.js 22.13 and later do not print it.
 - Test runners and bundlers that implement their own module loader instead of Node's may not support `require()` of ES modules. Configure them to load ESM.
 
+## Breaking change: requires iTwin.js 5.16
+
+`@itwin/imodel-transformer` now requires iTwin.js 5.16.0 or later. All `@itwin/core-*` and `@itwin/ecschema-*` peer dependencies changed from `^5.15.0` to `^5.16.0`.
+
+To migrate, upgrade all of your application's `@itwin/core-*` and `@itwin/ecschema-*` packages together to the same 5.16.0 or later version.
+
 ## Recommended `IModelHost` configuration
 
 With the supported `@itwin/core-backend` versions, transformations currently run faster when the thinned native instance workflow is disabled. The transformer cannot configure `IModelHost` for you, so set `disableThinnedNativeInstanceWorkflow` when your application starts the host:
@@ -630,9 +636,9 @@ Affected classes and methods:
 
 The `isForwardSynchronization` and `isReverseSynchronization` getters on `IModelTransformer` have been replaced with async methods `getIsForwardSynchronization()` and `getIsReverseSynchronization()`.
 
-### Requires iTwin.js 5.0 peer dependencies
+### Requires iTwin.js 5.16 peer dependencies
 
-This version requires iTwin.js 5.0 packages as peer dependencies.
+This version requires iTwin.js 5.16.0 or later as peer dependencies. See [Breaking change: requires iTwin.js 5.16](#breaking-change-requires-itwinjs-516).
 
 ## How to migrate
 
