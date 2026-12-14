@@ -1,5 +1,8 @@
 sep=;
 Release Tag;API Item Type;API Item Name
+internal;type;BulkAspectWriteMode
+internal;const;bulkAspectWritesEnvVar
+internal;interface;BulkAspectWriteStats
 public;class;ChangedInstanceIds
 public;type;ChangedInstanceIdsInitOptions
 public;class;ChangedInstanceOps
@@ -14,6 +17,7 @@ beta;interface;ExportedRelationship
 beta;type;ExporterInitOptions
 beta;interface;ExportSchemaResult
 beta;interface;ExternalSourceAspectDeletionRecord
+internal;function;getBulkAspectWriteStats
 internal;function;hasEntityChanged
 beta;class;IModelExporter
 beta;class;IModelExportHandler
@@ -38,6 +42,7 @@ beta;interface;ReadonlySchemaAccessor
 beta;interface;RelationshipDeletionRecord
 beta;interface;RelationshipEndpointFederationGuids
 beta;interface;RelationshipPropsForDelete
+internal;function;resetBulkAspectWriteStats
 beta;interface;SchemaProcessingContext
 beta;type;SchemaProcessingResult
 beta;interface;SchemaProcessingStrategy

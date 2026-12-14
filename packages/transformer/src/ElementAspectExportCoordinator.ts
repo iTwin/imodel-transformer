@@ -55,6 +55,18 @@ export class ElementAspectExportCoordinator {
     this._prepare = prepare;
   }
 
+  private _complete?: () => Promise<void>;
+  private _discard?: () => void;
+
+  /** Sets callbacks that complete deferred work after each owner group and at the end of the outermost scope, and discard it when a group fails or the scope is aborted. */
+  public setCompletion(
+    complete: () => Promise<void>,
+    discard: () => void
+  ): void {
+    this._complete = complete;
+    this._discard = discard;
+  }
+
   /** Begins an accepted-owner collection scope.
    * Nested scopes share the outer scope's state and batch size.
    */
@@ -75,13 +87,20 @@ export class ElementAspectExportCoordinator {
       throw new Error("No scoped element export is active.");
     }
 
-    this._depth--;
-    if (this._depth > 0) return;
+    if (this._depth > 1) {
+      this._depth--;
+      return;
+    }
 
+    // The final flush runs while the scope is still active.
     try {
       if (this._acceptedOwnerIds.size > 0) {
         await this.flush();
       }
+      await this._complete?.();
+    } catch (error) {
+      this._discard?.();
+      throw error;
     } finally {
       this.reset();
     }
@@ -89,6 +108,7 @@ export class ElementAspectExportCoordinator {
 
   /** Discards the active scope and its pending owner state without exporting it. */
   public abort(): void {
+    this._discard?.();
     this.reset();
   }
 
@@ -192,9 +212,16 @@ export class ElementAspectExportCoordinator {
       } catch {
         // Keep the export error; it explains why the group failed.
       }
+      this._discard?.();
       throw error;
     }
-    await complete?.(true);
+    try {
+      await complete?.(true);
+      await this._complete?.();
+    } catch (error) {
+      this._discard?.();
+      throw error;
+    }
   }
 
   private async flush(): Promise<void> {

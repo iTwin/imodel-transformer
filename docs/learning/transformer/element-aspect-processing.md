@@ -151,9 +151,15 @@ Each owner batch is reconciled in three steps: cleanup records the target aspect
 
 ### Deletion hook
 
-- After the batch is exported, cleanup loads each remaining candidate with `elements.getAspect` and invokes the importer deletion hook with the full concrete `ElementAspect`.
+- After the batch is exported, cleanup deletes the remaining candidates. With per-aspect writes (see [Bulk writes](#bulk-writes)), it loads each one with `elements.getAspect` and invokes the importer deletion hook with the full concrete `ElementAspect`.
 - Overrides can inspect class-specific properties before calling the base deletion behavior.
 - Deleting requires an active target `EditTxn`.
+
+## Bulk writes
+
+By default, the importer writes aspects with the bulk `EditTxn.insertAspects`, `updateAspects`, and `deleteAspects` APIs, which update each owner element once per call instead of once per aspect. During an owner batch, the transformer's aspect imports and its provenance `ExternalSourceAspect` writes are queued instead of written. The importer matches each owner's aspects once against what it read before the queue, so it writes the queue first when an owner already has a queued write of the same aspect class or, for a unique aspect, of a base or derived class. The queue is also written before the importer deletes elements, models, or relationships, and when the batch completes, after cleanup adds its deletes. Each write makes one call for deletes, then one for updates, then one for inserts. Updates are incremental, so properties that the props do not set, such as provenance `jsonProperties` and checksums, are kept. If the batch's export fails, the queued writes are discarded. An error from a queued write surfaces when the queue is written, not from the import call that queued it.
+
+A subclass that overrides `IModelImporter.onInsertElementAspect`, `onUpdateElementAspect`, or `onDeleteElementAspect` gets the per-aspect writes described above, so its overrides see every aspect. A subclass that overrides `importElementUniqueAspect` or `importElementMultiAspects` gets bulk writes per call instead of a queue, so its overrides see each call.
 
 ## Calling the importer directly
 

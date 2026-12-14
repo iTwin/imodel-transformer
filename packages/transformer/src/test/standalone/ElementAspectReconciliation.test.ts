@@ -16,7 +16,7 @@ import {
   Subject,
   withEditTxn,
 } from "@itwin/core-backend";
-import { Id64String } from "@itwin/core-bentley";
+import { Id64String, Logger } from "@itwin/core-bentley";
 import {
   ElementAspectProps,
   ExternalSourceAspectProps,
@@ -27,6 +27,9 @@ import {
   IModelTransformOptions,
 } from "../../IModelTransformer.js";
 import { tryGetAspect } from "../../ElementAspectCleanup.js";
+import { IModelImporter } from "../../IModelImporter.js";
+import type { BulkAspectWriteMode } from "../../BulkAspectWrites.js";
+import { TransformerLoggerCategory } from "../../TransformerLoggerCategory.js";
 import {
   CountingIModelImporter,
   createStartedEditTxn,
@@ -132,7 +135,19 @@ const schemaXml = `<?xml version="1.0" encoding="UTF-8"?>
   </ECRelationshipClass>
 </ECSchema>`;
 
-class AspectCountingImporter extends CountingIModelImporter {
+/** Counts an importer's ElementAspect writes. */
+interface AspectWriteCounter extends IModelImporter {
+  readonly numElementAspectsInserted: number;
+  readonly numElementAspectsUpdated: number;
+  readonly numElementAspectsDeleted: number;
+  /** Stops counting; later writes are not counted. */
+  stopCounting(): void;
+}
+
+class AspectCountingImporter
+  extends CountingIModelImporter
+  implements AspectWriteCounter
+{
   public numElementAspectsDeleted = 0;
 
   protected override async onDeleteElementAspect(
@@ -140,6 +155,39 @@ class AspectCountingImporter extends CountingIModelImporter {
   ): Promise<void> {
     this.numElementAspectsDeleted++;
     await super.onDeleteElementAspect(aspect);
+  }
+
+  public stopCounting(): void {}
+}
+
+/** Counts aspect writes from the per-aspect messages that the importer logs in every write mode, because overriding its aspect write hooks turns bulk writes off. */
+class LoggedAspectCountingImporter
+  extends IModelImporter
+  implements AspectWriteCounter
+{
+  public numElementAspectsInserted = 0;
+  public numElementAspectsUpdated = 0;
+  public numElementAspectsDeleted = 0;
+  private readonly _logInfo = vi
+    .spyOn(Logger, "logInfo")
+    .mockImplementation((category, message) => {
+      if (
+        category !== TransformerLoggerCategory.IModelImporter ||
+        !message.includes(" elementId=[")
+      )
+        return;
+      if (message.startsWith("Inserted ")) this.numElementAspectsInserted++;
+      else if (message.startsWith("Updated ")) this.numElementAspectsUpdated++;
+      else if (message.startsWith("Deleted ")) this.numElementAspectsDeleted++;
+    });
+
+  public constructor(editTxn: EditTxn, mode: BulkAspectWriteMode) {
+    super(editTxn, { bulkAspectWrites: mode });
+    expect(this.bulkAspectWriteMode).to.equal(mode);
+  }
+
+  public stopCounting(): void {
+    this._logInfo.mockRestore();
   }
 }
 
@@ -185,14 +233,16 @@ function insertAspect(
   } as ElementAspectProps);
 }
 
-describe("ElementAspect reconciliation", () => {
+const aspectWriteModes = ["off", "perOwner", "batch"] as const;
+
+describe.each(aspectWriteModes)("ElementAspect reconciliation (%s)", (mode) => {
   let sourceDb: SnapshotDb;
   let targetDb: SnapshotDb;
   let owners: Id64String[];
   let sourceAspectIds: Record<string, Id64String>;
 
   beforeEach(async (context) => {
-    const name = context.task.name.replace(/\W+/g, "-");
+    const name = `${mode}-${context.task.name.replace(/\W+/g, "-")}`;
     sourceDb = SnapshotDb.createEmpty(
       IModelTransformerTestUtils.prepareOutputFile(
         "ElementAspectReconciliation",
@@ -250,10 +300,13 @@ describe("ElementAspect reconciliation", () => {
     run: (transformer: IModelTransformer) => Promise<void> = async (t) =>
       t.process(),
     options?: IModelTransformOptions
-  ): Promise<{ importer: AspectCountingImporter; targetOwners: Id64String[] }> {
+  ): Promise<{ importer: AspectWriteCounter; targetOwners: Id64String[] }> {
     const editTxn = createStartedEditTxn(targetDb);
+    const importer =
+      mode === "off"
+        ? new AspectCountingImporter(editTxn)
+        : new LoggedAspectCountingImporter(editTxn, mode);
     try {
-      const importer = new AspectCountingImporter(editTxn);
       const transformer = new IModelTransformer(
         { source: sourceDb, target: importer },
         options
@@ -268,6 +321,8 @@ describe("ElementAspect reconciliation", () => {
     } catch (error) {
       editTxn.end("abandon");
       throw error;
+    } finally {
+      importer.stopCounting();
     }
   }
 
@@ -280,7 +335,7 @@ describe("ElementAspect reconciliation", () => {
   }
 
   const expectAspectWrites = (
-    importer: AspectCountingImporter,
+    importer: AspectWriteCounter,
     inserted: number,
     updated: number,
     deleted: number
@@ -441,6 +496,7 @@ describe("ElementAspect reconciliation", () => {
     expectAspectWrites(second.importer, 0, 0, 0);
 
     // Updating the owner's UniqueA aspect sends its later reads to getAspects.
+    // Batch mode queues the update, so its reads stay on the loaded aspects.
     withEditTxn(sourceDb, "change unique aspect", (txn) => {
       txn.updateAspect({
         ...sourceDb.elements.getAspect(sourceAspectIds["o0-unique"]).toJSON(),
@@ -449,7 +505,9 @@ describe("ElementAspect reconciliation", () => {
     });
     const reads = spyOnTargetReads();
     const third = await transform(undefined, options);
-    expect(reads.stop().owners).to.include(targetOwner);
+    if (mode === "batch")
+      expect(reads.stop().owners).not.to.include(targetOwner);
+    else expect(reads.stop().owners).to.include(targetOwner);
     expectAspectWrites(third.importer, 0, 1, 0);
     expect(readTargetOwner()).to.deep.equal(before);
   });
@@ -678,7 +736,10 @@ describe("ElementAspect reconciliation", () => {
       }
     }
     const editTxn = createStartedEditTxn(targetDb);
-    const importer = new AspectCountingImporter(editTxn);
+    const importer =
+      mode === "off"
+        ? new AspectCountingImporter(editTxn)
+        : new LoggedAspectCountingImporter(editTxn, mode);
     const transformer = new FailingTransformer({
       source: sourceDb,
       target: importer,
@@ -687,6 +748,7 @@ describe("ElementAspect reconciliation", () => {
       await expect(transformer.process()).rejects.toThrow(
         "aspect export failed"
       );
+      importer.stopCounting();
       // The uncommitted target still has every aspect, and nothing remains
       // loaded for later reads.
       expect(importer.numElementAspectsDeleted).to.equal(0);
@@ -697,6 +759,7 @@ describe("ElementAspect reconciliation", () => {
         importer.elementAspectCleanup.getAspects(first.targetOwners[0], multiB)
       ).to.equal(undefined);
     } finally {
+      importer.stopCounting();
       transformer.dispose();
       editTxn.end("abandon");
     }

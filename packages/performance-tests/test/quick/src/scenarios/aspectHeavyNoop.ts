@@ -3,13 +3,20 @@
  * See LICENSE.md in the project root for license terms and full copyright notice.
  *--------------------------------------------------------------------------------------------*/
 
-import { Id64String } from "@itwin/core-bentley";
-import { EditTxn, ElementAspect, IModelDb } from "@itwin/core-backend";
+import { Id64String, Logger } from "@itwin/core-bentley";
+import {
+  EditTxn,
+  ElementOwnsMultiAspects,
+  ElementOwnsUniqueAspect,
+  IModelDb,
+  withEditTxn,
+} from "@itwin/core-backend";
 import { ElementAspectProps } from "@itwin/core-common";
 import {
   ChangedInstanceIds,
   IModelImporter,
   IModelTransformer,
+  TransformerLoggerCategory,
 } from "@itwin/imodel-transformer";
 import {
   PreparedDataset,
@@ -45,32 +52,34 @@ interface AspectCounters {
   deleted: number;
 }
 
-class AspectCountingImporter extends IModelImporter {
-  public readonly aspectCounters: AspectCounters = {
-    inserted: 0,
-    updated: 0,
-    deleted: 0,
+const aspectWriteMessage = /^(Inserted|Updated|Deleted) \S+ elementId=\[/;
+const importerLoggerCategory: string = TransformerLoggerCategory.IModelImporter;
+
+/**
+ * Counts the importer's per-aspect write log messages. Overriding the importer's aspect hooks
+ * would also count writes, but it disables bulk aspect writes, so the benchmark would not measure
+ * the default write path.
+ */
+async function countAspectWrites(
+  counters: AspectCounters,
+  run: () => Promise<void>
+): Promise<void> {
+  // Restore the original static method after the run; calls go through `.call(Logger, ...)`.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const logInfo = Logger.logInfo;
+  Logger.logInfo = (category, message, metaData) => {
+    if (category === importerLoggerCategory) {
+      const verb = aspectWriteMessage.exec(message)?.[1];
+      if (verb === "Inserted") counters.inserted++;
+      else if (verb === "Updated") counters.updated++;
+      else if (verb === "Deleted") counters.deleted++;
+    }
+    logInfo.call(Logger, category, message, metaData);
   };
-
-  protected override async onInsertElementAspect(
-    aspectProps: ElementAspectProps
-  ): Promise<Id64String> {
-    this.aspectCounters.inserted++;
-    return super.onInsertElementAspect(aspectProps);
-  }
-
-  protected override async onUpdateElementAspect(
-    aspectProps: ElementAspectProps
-  ): Promise<void> {
-    this.aspectCounters.updated++;
-    await super.onUpdateElementAspect(aspectProps);
-  }
-
-  protected override async onDeleteElementAspect(
-    aspect: ElementAspect
-  ): Promise<void> {
-    this.aspectCounters.deleted++;
-    await super.onDeleteElementAspect(aspect);
+  try {
+    await run();
+  } finally {
+    Logger.logInfo = logInfo;
   }
 }
 
@@ -162,11 +171,87 @@ async function runInitialTransform(
   }
 }
 
+/**
+ * Edits the target's aspects so they no longer match the source, and the measured rerun must
+ * write them back. Every unique aspect gets a new payload, which the rerun updates. Each
+ * element's first multi-aspect is, in rotation, deleted (the rerun inserts it), joined by an
+ * extra multi-aspect (cleanup deletes it), or given a new payload (multi-aspects have no identity
+ * to match by, so the rerun inserts the source aspect and deletes the edited one).
+ * @returns The number of edited elements.
+ */
+async function editTargetAspects(targetDb: IModelDb): Promise<number> {
+  const rows: {
+    elementId: Id64String;
+    uniqueId: Id64String;
+    uniqueSequence: number;
+    multiId: Id64String;
+    multiSequence: number;
+  }[] = [];
+  const reader = targetDb.createQueryReader(
+    `SELECT u.Element.Id elementId, u.ECInstanceId uniqueId, u.Sequence uniqueSequence,
+            m.ECInstanceId multiId, m.Sequence multiSequence
+     FROM ${uniqueAspectClass} u
+     JOIN ${multiAspectClass} m ON m.Element.Id = u.Element.Id AND m.Sequence = 1
+     ORDER BY u.Sequence`,
+    undefined,
+    { usePrimaryConn: true }
+  );
+  while (await reader.step())
+    rows.push({
+      elementId: reader.current.elementId as Id64String,
+      uniqueId: reader.current.uniqueId as Id64String,
+      uniqueSequence: reader.current.uniqueSequence as number,
+      multiId: reader.current.multiId as Id64String,
+      multiSequence: reader.current.multiSequence as number,
+    });
+
+  // Single-aspect writes keep this setup identical for transformer builds of any iTwin.js version.
+  withEditTxn(targetDb, "edit aspect-heavy target aspects", (txn) => {
+    rows.forEach((row, index) => {
+      txn.updateAspect({
+        id: row.uniqueId,
+        classFullName: uniqueAspectClass,
+        element: new ElementOwnsUniqueAspect(row.elementId),
+        payload: `edited-unique-${index}`,
+        sequence: row.uniqueSequence,
+      } as ElementAspectProps);
+      switch (index % 3) {
+        case 0:
+          txn.deleteAspect(row.multiId);
+          break;
+        case 1:
+          txn.insertAspect({
+            classFullName: multiAspectClass,
+            element: new ElementOwnsMultiAspects(row.elementId),
+            payload: `extra-multi-${index}`,
+            sequence: -1,
+          } as ElementAspectProps);
+          break;
+        default:
+          txn.updateAspect({
+            id: row.multiId,
+            classFullName: multiAspectClass,
+            element: new ElementOwnsMultiAspects(row.elementId),
+            payload: `edited-multi-${index}`,
+            sequence: row.multiSequence,
+          } as ElementAspectProps);
+      }
+    });
+  });
+  return rows.length;
+}
+
+interface AspectHeavyScenarioOptions {
+  /** Edit the target's aspects before the measured run; see [[editTargetAspects]]. */
+  readonly editTarget?: boolean;
+}
+
 function createAspectHeavyScenario(
   dataset: PreparedDataset,
   sourceDb: IModelDb,
   targetDb: IModelDb,
-  operation: Operation
+  operation: Operation,
+  options: AspectHeavyScenarioOptions = {}
 ): BenchmarkScenario {
   const { elements: elementCount, aspects: aspectCount } =
     dataset.descriptor.distribution.base;
@@ -177,11 +262,17 @@ function createAspectHeavyScenario(
     );
 
   let editTxn: EditTxn | undefined;
-  let importer: AspectCountingImporter | undefined;
+  let importer: IModelImporter | undefined;
+  const aspectCounters: AspectCounters = {
+    inserted: 0,
+    updated: 0,
+    deleted: 0,
+  };
   let transformer: IModelTransformer | undefined;
   let initialAspectIds: Set<Id64String> | undefined;
   let updatedElementCount = 0;
   let updatedModelCount = 0;
+  let editedTargetElementCount = 0;
   let metrics: Readonly<Record<string, number | string | boolean>> | undefined;
   let disposed = false;
   const dispose = () => {
@@ -200,6 +291,14 @@ function createAspectHeavyScenario(
         throw new Error(
           `Initial transform expected ${aspectCount} aspects, found ${initialAspectIds.size}`
         );
+      if (options.editTarget === true) {
+        editedTargetElementCount = await editTargetAspects(targetDb);
+        if (editedTargetElementCount !== elementCount)
+          throw new Error(
+            `Expected to edit aspects of ${elementCount} target elements, edited ${editedTargetElementCount}`
+          );
+        initialAspectIds = await queryAspectIds(targetDb);
+      }
 
       let argsForProcessChanges;
       if (operation === "processChanges") {
@@ -229,7 +328,7 @@ function createAspectHeavyScenario(
 
       editTxn = new EditTxn(targetDb, `Repeated aspect-heavy ${operation}`);
       editTxn.start();
-      importer = new AspectCountingImporter(editTxn);
+      importer = new IModelImporter(editTxn);
       transformer = new IModelTransformer(
         { source: sourceDb, target: importer },
         {
@@ -243,7 +342,10 @@ function createAspectHeavyScenario(
     async measure() {
       if (transformer === undefined)
         throw new Error("Aspect-heavy transformer was not prepared");
-      await transformer.process();
+      const measuredTransformer = transformer;
+      await countAspectWrites(aspectCounters, async () =>
+        measuredTransformer.process()
+      );
     },
     async finish() {
       if (
@@ -281,9 +383,14 @@ function createAspectHeavyScenario(
         aspectsPerElement,
         updatedElementCount,
         updatedModelCount,
-        numElementAspectsInserted: importer.aspectCounters.inserted,
-        numElementAspectsUpdated: importer.aspectCounters.updated,
-        numElementAspectsDeleted: importer.aspectCounters.deleted,
+        editedTargetElementCount,
+        // Transformer builds without bulk aspect writes have no mode.
+        bulkAspectWriteMode:
+          (importer as { readonly bulkAspectWriteMode?: string })
+            .bulkAspectWriteMode ?? "unavailable",
+        numElementAspectsInserted: aspectCounters.inserted,
+        numElementAspectsUpdated: aspectCounters.updated,
+        numElementAspectsDeleted: aspectCounters.deleted,
         targetAspectIdsBefore: initialAspectIds.size,
         targetAspectIdsAfter: finalAspectIds.size,
         targetAspectIdsReplaced: replacedAspectIds,
@@ -337,6 +444,37 @@ export const aspectHeavyNoopScenario: BenchmarkScenarioDefinition = {
 
 export const aspectHeavyNoopBenchmark = defineBenchmark({
   scenario: aspectHeavyNoopScenario,
+  fixtures: [aspectHeavyNoopFixture, aspectHeavyNoopLargeFixture],
+});
+
+export function aspectHeavyTargetEdits(
+  dataset: PreparedDataset
+): BenchmarkScenario {
+  const { sourceDb, targetDb } = requireStandaloneDataset(dataset);
+  return createAspectHeavyScenario(dataset, sourceDb, targetDb, "processAll", {
+    editTarget: true,
+  });
+}
+
+export const aspectHeavyTargetEditsScenario: BenchmarkScenarioDefinition = {
+  id: "aspect-heavy-target-edits",
+  defaultFixtureId: "aspect-heavy-noop-1k-3",
+  capabilities: {
+    topology: "standalone-source-and-empty-target",
+    requiredClaims: ["aspect-heavy repeated transformation"],
+  },
+  configuration: {
+    initialTransform: "untimed processAll",
+    targetEdits:
+      "untimed: every unique aspect changed; per element in rotation, one multi-aspect deleted, added, or changed",
+    measuredTransform:
+      "second processAll with unchanged source that restores the edited target aspects",
+  },
+  factory: aspectHeavyTargetEdits,
+};
+
+export const aspectHeavyTargetEditsBenchmark = defineBenchmark({
+  scenario: aspectHeavyTargetEditsScenario,
   fixtures: [aspectHeavyNoopFixture, aspectHeavyNoopLargeFixture],
 });
 
