@@ -23,6 +23,7 @@ import {
   BenchmarkScenarioDefinition,
 } from "../framework/BenchmarkScenario.js";
 import { outputShapeDigest } from "./outputShape.js";
+import { disabledProvenance } from "./disabledProvenance.js";
 
 const outputClassQueries = {
   aspects: "bis.ElementAspect",
@@ -39,7 +40,7 @@ export function standaloneFullTransformation(
   editTxn.start();
   const transformer = new IModelTransformer(
     { source: sourceDb, target: editTxn },
-    { loadSourceGeometry: true, enableProvenance: false }
+    { loadSourceGeometry: true, ...disabledProvenance }
   );
   let disposed = false;
   const dispose = () => {

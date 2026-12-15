@@ -16,6 +16,7 @@ import {
   requireLiveHubDataset,
   requireStandaloneDataset,
 } from "../fixtures/FixtureProvider.js";
+import { disabledProvenance } from "./disabledProvenance.js";
 import {
   aspectHeavyNoopFixture,
   aspectHeavyNoopLargeFixture,
@@ -151,7 +152,7 @@ async function runInitialTransform(
   editTxn.start();
   const transformer = new IModelTransformer(
     { source: sourceDb, target: editTxn },
-    { enableProvenance: false }
+    disabledProvenance
   );
   try {
     await transformer.processSchemas();
@@ -233,7 +234,7 @@ function createAspectHeavyScenario(
       transformer = new IModelTransformer(
         { source: sourceDb, target: importer },
         {
-          enableProvenance: false,
+          ...disabledProvenance,
           ...(argsForProcessChanges === undefined
             ? {}
             : { argsForProcessChanges }),
