@@ -15,6 +15,7 @@ import {
 } from "@itwin/imodel-transformer";
 import { Logger } from "@itwin/core-bentley";
 import {
+  ProcessChangesTransformOptions,
   TestTransformerModule,
   TransformRunner,
 } from "../TestTransformerModule";
@@ -55,6 +56,34 @@ const nativeTransformerTestModule: TestTransformerModule = {
     });
     return {
       async run() {
+        await transformer.processSchemas();
+        await transformer.process();
+        transformer.dispose();
+        editTxn.end();
+      },
+    };
+  },
+  async createProcessChangesTransform(
+    sourceDb: IModelDb,
+    targetDb: IModelDb,
+    { startChangesetIndex }: ProcessChangesTransformOptions
+  ): Promise<TransformRunner> {
+    const editTxn = new EditTxn(targetDb, "IModelTransformer processChanges");
+    editTxn.start();
+    // Options are explicit so the 1.x port of this case runs the same configuration.
+    const transformer = new ProgressTransformer(
+      { source: sourceDb, target: editTxn },
+      {
+        enableProvenance: true,
+        danglingReferencesBehavior: "ignore",
+        argsForProcessChanges: {
+          startChangeset: { index: startChangesetIndex },
+        },
+      }
+    );
+    return {
+      async run() {
+        // Schemas can change within the processed changesets, as in a real synchronization.
         await transformer.processSchemas();
         await transformer.process();
         transformer.dispose();

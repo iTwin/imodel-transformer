@@ -608,6 +608,26 @@ The raw-insert comparison runs after the per-iModel transform cases. Once all
 tests finish, the suite exports `test/.output/report.csv`, shuts down
 `IModelHost`, and signs out.
 
+### Cases
+
+- `identity transform (provenance)` (`createIdentityTransform`): full transform
+  of the latest source into an empty target.
+- `prepare-fork` (`createForkInitTransform`): fork initialization of the latest
+  source.
+- `process-changes (provenance)` (`createProcessChangesTransform`, which also
+  requires `createIdentityTransform`): incremental synchronization. The case
+  resolves a seed changeset N and an end changeset M from
+  `PROCESS_CHANGES_RANGES`, or uses the last `PROCESS_CHANGES_LAST_K` changesets.
+  Before timing anything, it downloads the source at N and at M, plus changesets
+  N+1..M into the directory the transformer reads them from, so the timed run
+  does not include those downloads. It then seeds an empty `StandaloneDb` target
+  with the module's identity transform of source@N, reported as
+  `seed time elapsed (seconds)`. Next it times schema processing plus
+  `processChanges` from source@M starting at changeset N+1, reported as
+  `time elapsed (seconds)`. The info of
+  both rows records the range. iModels that are not on the Hub, such as the
+  generated local iModel, are skipped.
+
 ### Registration
 
 `RegressionTestRegistration.ts` creates the execution matrix; it does not run
@@ -624,6 +644,14 @@ Additional implementations can be loaded through `EXTRA_TRANSFORMERS`.
 
 - `ITWIN_IDS`: iTwins from which test iModels are discovered.
 - `IMODEL_IDS`: specific iModels to include, or `*` for every discovered iModel.
+- `PROCESS_CHANGES_RANGES`: optional comma-separated `<iModelId>:<N>-<M>` or
+  `<iModelId>:<N>` entries that fix the process-changes workload. The target is
+  seeded at changeset N and synchronized through changeset M, or through the
+  latest changeset when M is omitted. Fixed ranges keep results comparable
+  across runs and transformer versions.
+- `PROCESS_CHANGES_LAST_K`: number of latest changesets to process for iModels
+  without an explicit range. Defaults to 10, so the workload moves as the iModel
+  gains changesets.
 - `EXTRA_TRANSFORMERS`: optional comparison module paths.
 - `LOG_LEVEL`: iTwin logger verbosity.
 

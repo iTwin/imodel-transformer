@@ -9,7 +9,12 @@ import {
   RequestNewBriefcaseArg,
 } from "@itwin/core-backend";
 import { Logger } from "@itwin/core-bentley";
-import { LocalBriefcaseProps } from "@itwin/core-common";
+import {
+  ChangesetIndexAndId,
+  IModelVersion,
+  IModelVersionProps,
+  LocalBriefcaseProps,
+} from "@itwin/core-common";
 import { AccessTokenAdapter } from "@itwin/imodels-access-common";
 import { IModelsClient } from "@itwin/imodels-client-authoring";
 import assert from "node:assert";
@@ -22,6 +27,8 @@ export interface TestIModel {
   iModelId: string;
   iTwinId: string;
   tShirtSize: string;
+  /** Whether the iModel lives on the iModels hub, so older versions and changesets can be downloaded. */
+  isHubIModel: boolean;
   getFileName(): Promise<string>;
 }
 
@@ -65,6 +72,7 @@ export async function* getTestIModels(
         iModelId,
         iTwinId,
         tShirtSize: getTShirtSizeFromName(iModel.displayName),
+        isHubIModel: true,
         async getFileName(): Promise<string> {
           const _briefcase = await downloadBriefcase({ iModelId, iTwinId }); // note not downloadAndOpen
           return _briefcase.fileName;
@@ -83,15 +91,30 @@ export async function* getTestIModels(
   });
 }
 
+/** Downloads the briefcase at the latest changeset, or at `asOfChangesetIndex` when given; reuses a cached briefcase at that changeset. */
 export async function downloadBriefcase(
-  briefcaseArg: Pick<RequestNewBriefcaseArg, "iModelId" | "iTwinId">
+  briefcaseArg: Pick<RequestNewBriefcaseArg, "iModelId" | "iTwinId">,
+  asOfChangesetIndex?: number
 ): Promise<LocalBriefcaseProps> {
   const PROGRESS_FREQ_MS = 2000;
   let nextProgressUpdate = Date.now() + PROGRESS_FREQ_MS;
 
-  const changeset = await BriefcaseManager.getLatestChangeset({
-    iModelId: briefcaseArg.iModelId,
-  });
+  let changeset: ChangesetIndexAndId;
+  let asOf: IModelVersionProps | undefined;
+  if (asOfChangesetIndex === undefined) {
+    changeset = await BriefcaseManager.getLatestChangeset({
+      iModelId: briefcaseArg.iModelId,
+    });
+  } else if (asOfChangesetIndex === 0) {
+    changeset = { index: 0, id: "" };
+    asOf = IModelVersion.first().toJSON();
+  } else {
+    changeset = await BriefcaseManager.queryChangeset({
+      iModelId: briefcaseArg.iModelId,
+      changeset: { index: asOfChangesetIndex },
+    });
+    asOf = IModelVersion.asOfChangeSet(changeset.id).toJSON();
+  }
 
   assert(IModelHost.authorizationClient !== undefined, "auth client undefined");
   const briefcaseProps = BriefcaseManager.getCachedBriefcases(
@@ -102,6 +125,7 @@ export async function downloadBriefcase(
     briefcaseProps ??
     (await BriefcaseManager.downloadBriefcase({
       ...briefcaseArg,
+      asOf,
       accessToken: await IModelHost.authorizationClient.getAccessToken(),
       onProgress(loadedBytes, totalBytes) {
         if (
@@ -123,4 +147,21 @@ export async function downloadBriefcase(
     }));
 
   return briefcase;
+}
+
+/**
+ * Downloads changesets `first` through `end` into the directory the transformer reads them from,
+ * so that a later `processChanges` finds them cached instead of downloading while timed.
+ */
+export async function downloadChangesets(
+  iModelId: string,
+  first: number,
+  end: number
+): Promise<void> {
+  await BriefcaseManager.downloadChangesets({
+    iModelId,
+    range: { first, end },
+    // eslint-disable-next-line @itwin/no-internal -- must match the directory the transformer downloads changesets into.
+    targetDir: BriefcaseManager.getChangeSetsPath(iModelId),
+  });
 }

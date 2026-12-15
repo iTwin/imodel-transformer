@@ -45,6 +45,7 @@ import {
 } from "./TestUtils";
 import identityTransformer from "./cases/identity-transformer";
 import prepareFork from "./cases/prepare-fork";
+import processChanges from "./cases/process-changes";
 import rawInserts from "./rawInserts";
 import nativeTransformerTestModule from "./transformers/NativeTransformer";
 import rawForkOperationsTestModule from "./transformers/RawForkOperations";
@@ -66,6 +67,13 @@ const testCasesMap = new Map<string, RegressionTestCase<PerformanceTestCase>>([
     {
       testCase: prepareFork,
       functionNameToValidate: "createForkInitTransform",
+    },
+  ],
+  [
+    "process-changes (provenance)",
+    {
+      testCase: processChanges,
+      functionNameToValidate: "createProcessChangesTransform",
     },
   ],
 ]);
@@ -288,25 +296,28 @@ describe("Transformer Regression Tests", () => {
       });
 
       for (const definition of regressionTestDefinitions) {
-        test(`${definition.testCaseName} on ${definition.moduleName}`, async () => {
+        test(`${definition.testCaseName} on ${definition.moduleName}`, async (testContext) => {
           assert(sourceDb, "source briefcase was not opened");
           const addReport = (
             iModelName: string,
             valDescription: string,
-            value: number
+            value: number,
+            extraInfo?: Record<string, string | number>
           ) => {
             performanceReporter.addEntry(
               `${definition.testCaseName} ${definition.moduleName}`,
               iModelName,
               valDescription,
               value,
-              reportInfo
+              { ...reportInfo, ...extraInfo }
             );
           };
           await definition.testCase({
             sourceDb,
+            testIModel: iModel,
             transformerModule: definition.transformerModule,
             addReport,
+            skip: (reason) => testContext.skip(reason),
           });
         });
       }

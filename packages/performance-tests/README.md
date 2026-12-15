@@ -604,6 +604,11 @@ repository root `pnpm test`.
 
 3. Review `test/.output/report.csv`.
 
+The process-changes case synchronizes changesets N+1..M into a target seeded at
+changeset N. Set `PROCESS_CHANGES_RANGES` (see `template.env`) to fix N and M
+for each iModel. Otherwise it processes the last `PROCESS_CHANGES_LAST_K`
+changesets, 10 by default.
+
 The CSV path and format are consumed by the hosted weekly performance pipeline.
 See [Weekly regression architecture](./ARCHITECTURE.md#weekly-regression-architecture)
 before changing its lifecycle or report contract.
