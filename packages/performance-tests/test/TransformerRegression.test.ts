@@ -41,6 +41,7 @@ import rawInserts from "./rawInserts";
 // cases
 import identityTransformer from "./cases/identity-transformer";
 import prepareFork from "./cases/prepare-fork";
+import processChanges from "./cases/process-changes";
 
 const testCasesMap = new Map([
   [
@@ -55,6 +56,13 @@ const testCasesMap = new Map([
     {
       testCase: prepareFork,
       functionNameToValidate: "createForkInitTransform",
+    },
+  ],
+  [
+    "process-changes (provenance)",
+    {
+      testCase: processChanges,
+      functionNameToValidate: "createProcessChangesTransform",
     },
   ],
 ]);
@@ -230,21 +238,31 @@ async function runRegressionTests() {
                     functionNameToValidate as keyof TestTransformerModule
                   ];
                 if (moduleFunc) {
-                  it(`${testCaseName} on ${moduleName}`, async () => {
+                  it(`${testCaseName} on ${moduleName}`, async function () {
                     const addReport = (
                       iModelName: string,
                       valDescription: string,
-                      value: number
+                      value: number,
+                      extraInfo?: Record<string, string | number>
                     ) => {
                       reporter.addEntry(
                         `${testCaseName} ${moduleName}`,
                         iModelName,
                         valDescription,
                         value,
-                        reportInfo
+                        { ...reportInfo, ...extraInfo }
                       );
                     };
-                    await testCase({ sourceDb, transformerModule, addReport });
+                    await testCase({
+                      sourceDb,
+                      testIModel: iModel,
+                      transformerModule,
+                      addReport,
+                      skip: (reason) => {
+                        Logger.logInfo(loggerCategory, `skipped: ${reason}`);
+                        return this.skip();
+                      },
+                    });
                     // eslint-disable-next-line no-console
                     console.log("Finished the test");
                   }).timeout(0);

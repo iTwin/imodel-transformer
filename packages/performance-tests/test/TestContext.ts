@@ -9,7 +9,11 @@ import {
   RequestNewBriefcaseArg,
 } from "@itwin/core-backend";
 import { Logger } from "@itwin/core-bentley";
-import { IModelVersion, LocalBriefcaseProps } from "@itwin/core-common";
+import {
+  IModelVersion,
+  IModelVersionProps,
+  LocalBriefcaseProps,
+} from "@itwin/core-common";
 import {
   AccessTokenAdapter,
   BackendIModelsAccess,
@@ -24,6 +28,8 @@ export interface TestIModel {
   iModelId: string;
   iTwinId: string;
   tShirtSize: string;
+  /** Whether the iModel lives on the iModels hub, so older versions and changesets can be downloaded. */
+  isHubIModel: boolean;
   getFileName(): Promise<string>;
 }
 
@@ -63,6 +69,7 @@ export async function* getTestIModels(filter: (iModel: TestIModel) => boolean) {
         iModelId,
         iTwinId,
         tShirtSize: getTShirtSizeFromName(iModel.displayName),
+        isHubIModel: true,
         async getFileName(): Promise<string> {
           const _briefcase = await downloadBriefcase({ iModelId, iTwinId }); // note not downloadAndOpen
           return _briefcase.fileName;
@@ -129,4 +136,36 @@ export async function downloadBriefcase(
     }));
 
   return briefcase;
+}
+
+/** The version of an iModel as of (including) the changeset with the given index. */
+export async function versionAsOfChangesetIndex(
+  iModelId: string,
+  index: number
+): Promise<IModelVersionProps> {
+  if (index === 0) return IModelVersion.first().toJSON();
+  // eslint-disable-next-line @itwin/no-internal
+  const changeset = await IModelHost.hubAccess.queryChangeset({
+    iModelId,
+    changeset: { index },
+  });
+  return IModelVersion.asOfChangeSet(changeset.id).toJSON();
+}
+
+/**
+ * Downloads changesets `first` through `end` into the directory the transformer reads them from,
+ * so that a later `processChanges` finds them cached instead of downloading while timed.
+ */
+export async function downloadChangesets(
+  iModelId: string,
+  first: number,
+  end: number
+): Promise<void> {
+  // eslint-disable-next-line @itwin/no-internal
+  await IModelHost.hubAccess.downloadChangesets({
+    iModelId,
+    range: { first, end },
+    // eslint-disable-next-line @itwin/no-internal
+    targetDir: BriefcaseManager.getChangeSetsPath(iModelId),
+  });
 }

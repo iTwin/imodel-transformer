@@ -20,6 +20,7 @@ import {
 import { IModelTransformer } from "@itwin/imodel-transformer";
 import { Logger } from "@itwin/core-bentley";
 import {
+  ProcessChangesTransformOptions,
   TestTransformerModule,
   TransformRunner,
 } from "../TestTransformerModule";
@@ -96,6 +97,28 @@ const nativeTransformerTestModule: TestTransformerModule = {
     });
     return {
       async run() {
+        await transformer.process();
+        transformer.dispose();
+      },
+    };
+  },
+  async createProcessChangesTransform(
+    sourceDb: IModelDb,
+    targetDb: IModelDb,
+    { startChangesetIndex }: ProcessChangesTransformOptions
+  ): Promise<TransformRunner> {
+    // Same options as the 2.x version of this case; provenance is on by default in 1.x.
+    const transformer = new ProgressTransformer(sourceDb, targetDb, {
+      danglingReferencesBehavior: "ignore",
+      argsForProcessChanges: {
+        startChangeset: { index: startChangesetIndex },
+      },
+    });
+    return {
+      async run() {
+        // Schemas can change within the processed changesets, as in a real synchronization.
+        await transformer.processSchemas();
+        // processChanges saves the target changes.
         await transformer.process();
         transformer.dispose();
       },
