@@ -4,3 +4,4 @@ data/
 results/
 *.tgz
 *.log
+!package-lock.json
