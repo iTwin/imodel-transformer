@@ -4,6 +4,12 @@ Compares `@itwin/imodel-transformer` 1.2.0 (core 4.11.7) with the 2.x transforme
 
 The workflow `.github/workflows/perf-1x-vs-2x.yml` runs it on `ubuntu-latest`. Each matrix job freezes one synthetic dataset and benchmarks both arms on the same runner.
 
+`ci-matrix.json` defines the jobs in named groups:
+- `process-changes`: `processChanges` shapes.
+- `process-all`: `processAll` with and without provenance, plus `initializeBranchProvenance`, on 20k and 100k bases, with 20% or 0% of elements missing federation GUIDs.
+
+A push runs the groups listed in `run`. `workflow_dispatch` can select other groups and override the sample count.
+
 ## How it works
 
 - **Arms.** `arms/v1` and `arms/v2` each have their own `node_modules`, so each transformer loads its own core.

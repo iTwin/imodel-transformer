@@ -7,11 +7,16 @@ on:
     branches: [danrod1999/perf-1x-vs-2x-ci]
   workflow_dispatch:
     inputs:
+      groups:
+        description: Comma-separated job groups from tools/perf-1x-vs-2x/ci-matrix.json (empty = its "run" list)
+        required: false
+        default: ""
+        type: string
       samples:
-        description: Measured samples per arm for processChanges jobs
-        required: true
-        default: 30
-        type: number
+        description: Measured samples per arm (empty = ci-matrix.json defaultSamples)
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -25,6 +30,37 @@ env:
   BENCH_DIR: tools/perf-1x-vs-2x
 
 jobs:
+  plan:
+    name: Select jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ env.BENCH_DIR }}/ci-matrix.json
+          sparse-checkout-cone-mode: false
+
+      - name: Build matrix from ci-matrix.json
+        id: select
+        env:
+          GROUPS_INPUT: ${{ inputs.groups }}
+          SAMPLES_INPUT: ${{ inputs.samples }}
+        run: |
+          matrix=$(jq -c \
+            --arg groups "${GROUPS_INPUT}" \
+            --arg samples "${SAMPLES_INPUT}" \
+            '(if $groups == "" then .run else ($groups | split(",") | map(gsub("^\\s+|\\s+$"; ""))) end) as $sel
+             | ($sel - (.groups | keys)) as $unknown
+             | if ($unknown | length) > 0 then error("unknown groups: \($unknown | join(", "))") else . end
+             | (if $samples == "" then .defaultSamples else ($samples | tonumber) end) as $n
+             | {include: [$sel[] as $g | .groups[$g][] | {samples: $n} + .]}' \
+            "${BENCH_DIR}/ci-matrix.json")
+          echo "${matrix}" | jq .
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+
   build-2x:
     name: Pack 2.x transformer
     runs-on: ubuntu-latest
@@ -60,46 +96,12 @@ jobs:
 
   bench:
     name: ${{ matrix.id }}
-    needs: build-2x
+    needs: [plan, build-2x]
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # processChanges shapes, modeled on the quick suite's incremental fixtures.
-          - id: changes-balanced
-            profile: balanced
-            elements: 20000
-            guidless: "0.2"
-            workloads: changes
-          - id: changes-balanced-allguids
-            profile: balanced
-            elements: 20000
-            guidless: "0"
-            workloads: changes
-          - id: changes-large-base
-            profile: large-base
-            elements: 100000
-            guidless: "0.2"
-            workloads: changes
-          - id: changes-deletion-heavy
-            profile: deletion-heavy
-            elements: 20000
-            guidless: "0.2"
-            workloads: changes
-          - id: changes-update-heavy
-            profile: update-heavy
-            elements: 20000
-            guidless: "0.2"
-            workloads: changes
-          # processAll and branch initialization reference points; the ADO weekly suite covers these at scale.
-          - id: full-and-fork-init
-            profile: balanced
-            elements: 20000
-            guidless: "0.2"
-            workloads: full,full-noprov,fork-init
-            samples: 10
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -141,7 +143,7 @@ jobs:
           --dataset data/${{ matrix.id }}
           --workloads ${{ matrix.workloads }}
           --arms v1,v2
-          --samples ${{ matrix.samples || inputs.samples || 30 }}
+          --samples ${{ matrix.samples }}
           --warmup 1
           --out results/${{ matrix.id }}
 

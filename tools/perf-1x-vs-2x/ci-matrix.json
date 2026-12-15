@@ -1,0 +1,28 @@
+{
+  "$comment": "Jobs for .github/workflows/perf-1x-vs-2x.yml. `run` selects the groups a push runs; workflow_dispatch can override it. Each job freezes its own dataset and compares both arms on one runner. The base iModel depends only on elements and guidless, not on profile.",
+  "run": ["process-all"],
+  "defaultSamples": 40,
+  "groups": {
+    "process-changes": [
+      { "id": "changes-balanced", "profile": "balanced", "elements": 20000, "guidless": "0.2", "workloads": "changes" },
+      { "id": "changes-balanced-allguids", "profile": "balanced", "elements": 20000, "guidless": "0", "workloads": "changes" },
+      { "id": "changes-large-base", "profile": "large-base", "elements": 100000, "guidless": "0.2", "workloads": "changes" },
+      { "id": "changes-deletion-heavy", "profile": "deletion-heavy", "elements": 20000, "guidless": "0.2", "workloads": "changes" },
+      { "id": "changes-update-heavy", "profile": "update-heavy", "elements": 20000, "guidless": "0.2", "workloads": "changes" }
+    ],
+    "process-all": [
+      { "id": "all-20k-full", "profile": "large-base", "elements": 20000, "guidless": "0.2", "workloads": "full" },
+      { "id": "all-20k-full-noprov", "profile": "large-base", "elements": 20000, "guidless": "0.2", "workloads": "full-noprov" },
+      { "id": "all-20k-fork-init", "profile": "large-base", "elements": 20000, "guidless": "0.2", "workloads": "fork-init" },
+      { "id": "all-20k-allguids-full", "profile": "large-base", "elements": 20000, "guidless": "0", "workloads": "full" },
+      { "id": "all-20k-allguids-full-noprov", "profile": "large-base", "elements": 20000, "guidless": "0", "workloads": "full-noprov" },
+      { "id": "all-20k-allguids-fork-init", "profile": "large-base", "elements": 20000, "guidless": "0", "workloads": "fork-init" },
+      { "id": "all-100k-full", "profile": "large-base", "elements": 100000, "guidless": "0.2", "workloads": "full" },
+      { "id": "all-100k-full-noprov", "profile": "large-base", "elements": 100000, "guidless": "0.2", "workloads": "full-noprov" },
+      { "id": "all-100k-fork-init", "profile": "large-base", "elements": 100000, "guidless": "0.2", "workloads": "fork-init" },
+      { "id": "all-100k-allguids-full", "profile": "large-base", "elements": 100000, "guidless": "0", "workloads": "full" },
+      { "id": "all-100k-allguids-full-noprov", "profile": "large-base", "elements": 100000, "guidless": "0", "workloads": "full-noprov" },
+      { "id": "all-100k-allguids-fork-init", "profile": "large-base", "elements": 100000, "guidless": "0", "workloads": "fork-init" }
+    ]
+  }
+}
