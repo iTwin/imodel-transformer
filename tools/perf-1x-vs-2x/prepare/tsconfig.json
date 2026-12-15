@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "outDir": "dist",
+    "typeRoots": ["../node_modules/@types"],
+    "paths": { "@itwin/*": ["./node_modules/@itwin/*"] }
+  },
+  "include": ["src/**/*.ts", "../shared/**/*.ts"]
+}

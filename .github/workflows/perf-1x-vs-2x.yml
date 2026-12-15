@@ -1,0 +1,165 @@
+name: Transformer 1.x vs 2.x benchmark
+
+# Compares @itwin/imodel-transformer 1.2.0 (core 4.11.7) with the 2.x transformer built from this checkout
+# (core 5.16.1) on frozen synthetic datasets. See tools/perf-1x-vs-2x/README.md.
+on:
+  push:
+    branches: [danrod1999/perf-1x-vs-2x-ci]
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: Measured samples per arm for processChanges jobs
+        required: true
+        default: 30
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-1x-vs-2x-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  BENCH_DIR: tools/perf-1x-vs-2x
+
+jobs:
+  build-2x:
+    name: Pack 2.x transformer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install and build transformer
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir packages/transformer build:esm
+
+      - name: Pack transformer
+        run: |
+          mkdir -p "${RUNNER_TEMP}/pack"
+          pnpm --dir packages/transformer pack --pack-destination "${RUNNER_TEMP}/pack"
+          mv "${RUNNER_TEMP}"/pack/*.tgz "${RUNNER_TEMP}/pack/imodel-transformer.tgz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imodel-transformer-2x
+          path: ${{ runner.temp }}/pack/imodel-transformer.tgz
+          retention-days: 7
+
+  bench:
+    name: ${{ matrix.id }}
+    needs: build-2x
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # processChanges shapes, modeled on the quick suite's incremental fixtures.
+          - id: changes-balanced
+            profile: balanced
+            elements: 20000
+            guidless: "0.2"
+            workloads: changes
+          - id: changes-balanced-allguids
+            profile: balanced
+            elements: 20000
+            guidless: "0"
+            workloads: changes
+          - id: changes-large-base
+            profile: large-base
+            elements: 100000
+            guidless: "0.2"
+            workloads: changes
+          - id: changes-deletion-heavy
+            profile: deletion-heavy
+            elements: 20000
+            guidless: "0.2"
+            workloads: changes
+          - id: changes-update-heavy
+            profile: update-heavy
+            elements: 20000
+            guidless: "0.2"
+            workloads: changes
+          # processAll and branch initialization reference points; the ADO weekly suite covers these at scale.
+          - id: full-and-fork-init
+            profile: balanced
+            elements: 20000
+            guidless: "0.2"
+            workloads: full,full-noprov,fork-init
+            samples: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: imodel-transformer-2x
+          path: ${{ env.BENCH_DIR }}/arms/v2
+
+      - name: Install benchmark arms
+        working-directory: ${{ env.BENCH_DIR }}
+        run: |
+          npm ci --no-audit --no-fund
+          npm run install:arms
+
+      - name: Build benchmark
+        working-directory: ${{ env.BENCH_DIR }}
+        run: npm run build
+
+      - name: Freeze synthetic dataset with core 4
+        working-directory: ${{ env.BENCH_DIR }}
+        run: >-
+          npm run -s dataset:synthetic --
+          --out data/${{ matrix.id }}
+          --name ${{ matrix.profile }}-${{ matrix.elements }}
+          --profile ${{ matrix.profile }}
+          --elements ${{ matrix.elements }}
+          --guidless-ratio ${{ matrix.guidless }}
+
+      - name: Run interleaved benchmark
+        working-directory: ${{ env.BENCH_DIR }}
+        run: >-
+          npm run -s bench --
+          --dataset data/${{ matrix.id }}
+          --workloads ${{ matrix.workloads }}
+          --arms v1,v2
+          --samples ${{ matrix.samples || inputs.samples || 30 }}
+          --warmup 1
+          --out results/${{ matrix.id }}
+
+      - name: Publish summary
+        if: always()
+        working-directory: ${{ env.BENCH_DIR }}
+        run: |
+          if [ -f "results/${{ matrix.id }}/summary.md" ]; then
+            cat "results/${{ matrix.id }}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-1x-vs-2x-${{ matrix.id }}
+          path: |
+            ${{ env.BENCH_DIR }}/results/${{ matrix.id }}/summary.*
+            ${{ env.BENCH_DIR }}/results/${{ matrix.id }}/samples.jsonl
+            ${{ env.BENCH_DIR }}/results/${{ matrix.id }}/logs
+            ${{ env.BENCH_DIR }}/data/${{ matrix.id }}/manifest.json
+          retention-days: 30

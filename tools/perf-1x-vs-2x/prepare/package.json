@@ -1,0 +1,15 @@
+{
+  "name": "dataset-prepare",
+  "private": true,
+  "description": "Freezes benchmark datasets with the oldest supported core (4.x) so both arms can open them",
+  "dependencies": {
+    "@itwin/core-backend": "4.11.7",
+    "@itwin/core-bentley": "4.11.7",
+    "@itwin/core-common": "4.11.7",
+    "@itwin/core-geometry": "4.11.7",
+    "@itwin/imodels-access-backend": "5.3.0",
+    "@itwin/imodels-client-authoring": "5.10.0",
+    "@itwin/node-cli-authorization": "2.0.4",
+    "transformer-1x-vs-2x": "file:.."
+  }
+}

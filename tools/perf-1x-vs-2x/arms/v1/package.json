@@ -1,0 +1,14 @@
+{
+  "name": "arm-v1",
+  "private": true,
+  "dependencies": {
+    "@itwin/core-backend": "4.11.7",
+    "@itwin/core-bentley": "4.11.7",
+    "@itwin/core-common": "4.11.7",
+    "@itwin/core-geometry": "4.11.7",
+    "@itwin/core-quantity": "4.11.7",
+    "@itwin/ecschema-metadata": "4.11.7",
+    "@itwin/imodel-transformer": "1.2.0",
+    "transformer-1x-vs-2x": "file:../.."
+  }
+}

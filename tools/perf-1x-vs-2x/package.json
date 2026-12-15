@@ -1,0 +1,18 @@
+{
+  "name": "transformer-1x-vs-2x",
+  "private": true,
+  "description": "CI comparison of @itwin/imodel-transformer 1.x against the 2.x build in this checkout",
+  "scripts": {
+    "install:arms": "npm ci --prefix arms/v1 && npm ci --prefix prepare && npm install --prefix arms/v2 --no-package-lock",
+    "build": "npm run -s typecheck && npm run -s bundle",
+    "typecheck": "tsc -p arms/v1 --noEmit && tsc -p arms/v2 --noEmit",
+    "bundle": "tsc -p runner && tsc -p prepare && esbuild arms/v1/src/main.ts --bundle --platform=node --target=node22 --format=cjs --packages=external --tsconfig=tsconfig.base.json --outfile=arms/v1/dist/main.cjs && esbuild arms/v2/src/main.ts --bundle --platform=node --target=node22 --format=esm --packages=external --tsconfig=tsconfig.base.json --outfile=arms/v2/dist/main.mjs",
+    "dataset:synthetic": "node prepare/dist/prepare/src/synthetic.js",
+    "bench": "node runner/dist/runner/src/run.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "typescript": "~5.8.3"
+  }
+}

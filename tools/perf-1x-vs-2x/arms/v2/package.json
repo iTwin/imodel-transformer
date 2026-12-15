@@ -1,0 +1,16 @@
+{
+  "name": "arm-v2",
+  "private": true,
+  "description": "2.x arm. CI installs the transformer built from this checkout as imodel-transformer.tgz.",
+  "dependencies": {
+    "@itwin/core-backend": "5.16.1",
+    "@itwin/core-bentley": "5.16.1",
+    "@itwin/core-common": "5.16.1",
+    "@itwin/core-geometry": "5.16.1",
+    "@itwin/core-quantity": "5.16.1",
+    "@itwin/ecschema-editing": "5.16.1",
+    "@itwin/ecschema-locaters": "5.16.1",
+    "@itwin/ecschema-metadata": "5.16.1",
+    "@itwin/imodel-transformer": "file:imodel-transformer.tgz"
+  }
+}
