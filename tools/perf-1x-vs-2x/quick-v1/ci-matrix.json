@@ -1,0 +1,22 @@
+{
+  "defaultSamples": 40,
+  "pairs": [
+    { "scenario": "incremental-synchronization", "fixture": "balanced-incremental" },
+    { "scenario": "incremental-synchronization", "fixture": "deletion-heavy-incremental" },
+    { "scenario": "incremental-synchronization", "fixture": "hierarchical-incremental" },
+    { "scenario": "large-base-incremental-synchronization", "fixture": "large-base-incremental" },
+    { "scenario": "reverse-synchronization", "fixture": "deletion-heavy-reverse" },
+    { "scenario": "changeset-scanning", "fixture": "update-heavy-scan" },
+    { "scenario": "schema-processing", "fixture": "schema-processing-large" },
+    { "scenario": "standalone-full-transformation", "fixture": "standalone-full-transform" },
+    { "scenario": "standalone-full-transformation", "fixture": "relationship-heavy-transform" },
+    { "scenario": "standalone-full-transformation", "fixture": "reference-heavy-transform" },
+    { "scenario": "standalone-full-transformation", "fixture": "realistic-building-transform" },
+    { "scenario": "standalone-full-transformation", "fixture": "realistic-building-transform-large", "samples": 30 },
+    { "scenario": "standalone-full-transformation", "fixture": "realistic-building-transform-many-models", "samples": 30 },
+    { "scenario": "aspect-heavy-noop", "fixture": "aspect-heavy-noop-1k-3" },
+    { "scenario": "aspect-heavy-noop", "fixture": "aspect-heavy-noop-10k-3" },
+    { "scenario": "standalone-drive-relationship-processing", "fixture": "realistic-building-transform" },
+    { "scenario": "standalone-drive-relationship-processing", "fixture": "realistic-building-transform-large" }
+  ]
+}

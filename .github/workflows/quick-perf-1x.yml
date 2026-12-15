@@ -1,0 +1,143 @@
+name: Quick performance A/B, 1.x baseline
+
+# Runs the repository's quick performance comparison (same scenarios, fixtures, isolated
+# alternating workers and report) with @itwin/imodel-transformer 1.2.0 on core 4.11.7 as the
+# baseline arm and this checkout as the candidate. See tools/perf-1x-vs-2x/quick-v1/README.md.
+on:
+  push:
+    branches: [danrod1999/perf-1x-vs-2x-ci]
+    paths:
+      - .github/workflows/quick-perf-1x.yml
+      - tools/perf-1x-vs-2x/quick-v1/**
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: Regex over "scenario/fixture" selecting pairs from quick-v1/ci-matrix.json (empty = all)
+        required: false
+        default: ""
+        type: string
+      samples:
+        description: Measured samples per arm (empty = per-pair value or defaultSamples)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-perf-1x-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: 24.18.0
+  QUICK_V1_DIR: tools/perf-1x-vs-2x/quick-v1
+
+jobs:
+  plan:
+    name: Select pairs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ env.QUICK_V1_DIR }}/ci-matrix.json
+          sparse-checkout-cone-mode: false
+
+      - name: Build matrix
+        id: select
+        env:
+          FILTER_INPUT: ${{ inputs.filter }}
+          SAMPLES_INPUT: ${{ inputs.samples }}
+        run: |
+          matrix=$(jq -c \
+            --arg filter "${FILTER_INPUT}" \
+            --arg samples "${SAMPLES_INPUT}" \
+            '.defaultSamples as $d
+             | {include: [.pairs[]
+                 | select($filter == "" or ("\(.scenario)/\(.fixture)" | test($filter)))
+                 | . + {samples: (if $samples == "" then (.samples // $d) else ($samples | tonumber) end)}]}' \
+            "${QUICK_V1_DIR}/ci-matrix.json")
+          echo "${matrix}" | jq .
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+
+  compare:
+    name: ${{ matrix.scenario }} / ${{ matrix.fixture }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093
+        with:
+          package_json_file: candidate/package.json
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: candidate/pnpm-lock.yaml
+
+      - name: Build candidate transformer and quick harness
+        run: |
+          pnpm --dir candidate install --frozen-lockfile
+          pnpm --dir candidate/packages/transformer build:esm
+          pnpm --dir candidate/packages/performance-tests build:quick-cli
+
+      - name: Build 1.x baseline arm
+        working-directory: candidate/tools/perf-1x-vs-2x
+        run: |
+          npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --prefix arms/v1
+          node quick-v1/build.mjs \
+            --harness "${GITHUB_WORKSPACE}/candidate" \
+            --fixture-author "${GITHUB_WORKSPACE}/candidate" \
+            --root "${RUNNER_TEMP}/v1-baseline-root"
+
+      - name: Run isolated A/B comparison
+        run: >-
+          node
+          candidate/packages/performance-tests/test/quick/runtime/.compiled/quick/src/cli/comparisonCli.js
+        env:
+          QUICK_PERF_BASELINE_REVISION: v1.2.0
+          QUICK_PERF_BASELINE_ROOT: ${{ runner.temp }}/v1-baseline-root
+          QUICK_PERF_CANDIDATE_REVISION: ${{ github.sha }}
+          QUICK_PERF_CANDIDATE_ROOT: ${{ github.workspace }}/candidate
+          QUICK_PERF_COMPARISON_OUTPUT: ${{ runner.temp }}/quick-performance-comparison
+          QUICK_PERF_COMPARISON_SAMPLES: ${{ matrix.samples }}
+          QUICK_PERF_COMPARISON_THRESHOLD_PERCENT: 5
+          QUICK_PERF_COMPARISON_WORKER_TIMEOUT_SECONDS: 600
+          QUICK_PERF_SCENARIO: ${{ matrix.scenario }}
+          QUICK_PERF_FIXTURE: ${{ matrix.fixture }}
+
+      - name: Publish job summary
+        if: always()
+        shell: bash
+        run: |
+          report="${RUNNER_TEMP}/quick-performance-comparison/comparison.md"
+          if [[ -f "${report}" ]]; then
+            cat "${report}" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Publish comparison artifact
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: quick-1x-${{ matrix.scenario }}-${{ matrix.fixture }}
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/quick-performance-comparison/comparison.json
+            ${{ runner.temp }}/quick-performance-comparison/comparison.md
+            ${{ runner.temp }}/quick-performance-comparison/comparison-samples.jsonl
+            ${{ runner.temp }}/quick-performance-comparison/fixture-artifact/manifest.json
+            ${{ runner.temp }}/quick-performance-comparison/executions/*/samples.jsonl

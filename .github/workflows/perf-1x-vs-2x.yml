@@ -5,6 +5,9 @@ name: Transformer 1.x vs 2.x benchmark
 on:
   push:
     branches: [danrod1999/perf-1x-vs-2x-ci]
+    paths:
+      - tools/perf-1x-vs-2x/**
+      - "!tools/perf-1x-vs-2x/quick-v1/**"
   workflow_dispatch:
     inputs:
       groups:
