@@ -3,6 +3,7 @@ packages:
   - packages/test-app
   - packages/performance-scripts
   - packages/performance-tests
+  - packages/test-utils
 
 # pnpm 11 no longer reads the "pnpm" field in package.json; overrides and
 # the build-script allowlist live here instead. See https://pnpm.io/settings

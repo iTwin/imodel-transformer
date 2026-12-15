@@ -1,0 +1,12 @@
+{
+  "name": "@itwin/imodel-transformer-test-utils",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Perf campaign shim: the quick A/B workflow copies the candidate's compiled lib/ here.",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "dependencies": {
+    "@itwin/core-backend": "^5.10.3",
+    "@itwin/core-bentley": "^5.10.3"
+  }
+}
