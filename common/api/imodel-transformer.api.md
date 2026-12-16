@@ -60,6 +60,8 @@ export class ChangedInstanceIds {
     addCustomElementChange(changeType: SqliteChangeOp, ids: Id64Arg): Promise<void>;
     // @beta
     addCustomModelChange(changeType: SqliteChangeOp, ids: Id64Arg): Promise<void>;
+    // @internal
+    addMissingElementInserts(elementIds: Id64Set, modelIds: Iterable<Id64String>): Promise<void>;
     // (undocumented)
     aspect: ChangedInstanceOps;
     // @internal

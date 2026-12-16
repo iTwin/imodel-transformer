@@ -19,6 +19,7 @@ import {
   ITwinError,
   Logger,
   MarkRequired,
+  OrderedId64Iterable,
 } from "@itwin/core-bentley";
 import * as ECSchemaMetaData from "@itwin/ecschema-metadata";
 import {
@@ -1291,6 +1292,7 @@ export class IModelTransformer extends IModelExportHandler {
 
   /** Makes sure an element that a changed element requires is mapped in the target before the changed element is imported.
    * A changed required element is exported. An unchanged one is only looked up in the target: change processing does not insert it, and exporting it would visit its children, which can include the element that requires it.
+   * @note An unchanged parent that is not in the target does not reach this lookup for changes read from the source changesets, because [[markMissingParentsAsInserted]] marks it as inserted before the export.
    * @throws [[IModelTransformerError.DependencyMappingMissing]] if the required element is still not mapped.
    */
   private async resolveRequiredElement(
@@ -2389,8 +2391,10 @@ export class IModelTransformer extends IModelExportHandler {
       this._deletionBatches?.some((batch) => batch.elements.length > 0)
         ? new Set(this.exporter.sourceDbChanges?.element.insertIds)
         : undefined;
-    if (this.exporter.sourceDbChanges)
+    if (this.exporter.sourceDbChanges) {
+      await this.markMissingParentsAsInserted(this.exporter.sourceDbChanges);
       await this.addCustomChanges(this.exporter.sourceDbChanges);
+    }
 
     const ranges = this._changesetRanges;
     if (ranges === undefined || ranges.length === 0) {
@@ -2465,11 +2469,16 @@ export class IModelTransformer extends IModelExportHandler {
         deletedScopeEsaByElementId,
         deletedFederationGuidByElementId,
       });
+      const recreatedRelationshipIds = await this.findRecreatedRelationshipIds(
+        batch.relationships,
+        resolver
+      );
       for (const relationship of batch.relationships)
         await this.processDeletedRelationship(
           relationship,
           resolver,
-          isReverseSync
+          isReverseSync,
+          recreatedRelationshipIds.has(relationship.ecInstanceId)
         );
       for (const element of batch.elements)
         await this.processDeletedElement(
@@ -2495,12 +2504,73 @@ export class IModelTransformer extends IModelExportHandler {
   }
 
   /**
+   * Marks the unchanged parents of changed elements that have no mapping in the target as inserted, so that the
+   * export reaches each parent before the changed elements that require it. A parent has no mapping when it was
+   * deleted in the target, or when the export filter rejected it in an earlier run. Exporting such a parent only
+   * when a changed child requires it would visit the parent's children, which include that child.
+   * @note The whole chain of missing parents is marked, because deleting an element also deletes its children.
+   * The walk stops at the first parent that is in the target, which is left unchanged.
+   * @note Only the parent hierarchy is followed. A model or its modeled element that is not in the target is not marked.
+   * @note The walk starts from every changed element, including one that the export filter rejects later.
+   */
+  private async markMissingParentsAsInserted(
+    sourceDbChanges: ChangedInstanceIds
+  ): Promise<void> {
+    const { insertIds, updateIds } = sourceDbChanges.element;
+    const missingParentIds = new Set<Id64String>();
+    const modelIds = new Set<Id64String>();
+    let childIds: Id64String[] = [...insertIds, ...updateIds];
+    // The first pass reads the changed elements, and each later pass the missing parents found by the pass before it.
+    let areMissing = false;
+    while (childIds.length > 0) {
+      const reader = this.sourceDb.createQueryReader(
+        `SELECT DISTINCT e.Parent.Id, e.Model.Id
+         FROM bis.Element e
+         INNER JOIN IdSet(:elementIds) ids ON ids.id = e.ECInstanceId`,
+        new QueryBinder().bindIdSet(
+          "elementIds",
+          OrderedId64Iterable.sortArray(childIds)
+        ),
+        { usePrimaryConn: true }
+      );
+      childIds = [];
+      while (await reader.step()) {
+        const parentId: Id64String | undefined = reader.current[0] ?? undefined;
+        // The export visits the contents of changed models only, so the model of each missing parent is marked.
+        // The model of a changed element is already changed.
+        if (areMissing) modelIds.add(reader.current[1]);
+        if (
+          parentId === undefined ||
+          parentId === IModel.rootSubjectId ||
+          insertIds.has(parentId) ||
+          updateIds.has(parentId) ||
+          missingParentIds.has(parentId) ||
+          Id64.isValid(this.context.findTargetElementId(parentId))
+        )
+          continue;
+        missingParentIds.add(parentId);
+        childIds.push(parentId);
+      }
+      areMissing = true;
+    }
+    if (missingParentIds.size === 0) return;
+
+    Logger.logInfo(
+      loggerCategory,
+      `Marked ${missingParentIds.size} unchanged parent element(s) as inserted, because changed elements require them and they are not in the target iModel.`
+    );
+    await sourceDbChanges.addMissingElementInserts(missingParentIds, modelIds);
+  }
+
+  /**
    * This will be called when transformer is called with [[IModelTransformOptions.argsForProcessChanges]] to process changes.
    * It will be executed after changes in changesets are populated into `sourceDbChanges` and before data processing begins.
    * Remap table between the source and target iModels will be built at that time, meaning that functions like [[IModelTransformer.context.findTargetElementId]] will return meaningful results.
    * This function should be used to modify the `sourceDbChanges`, if necessary, using `add custom change` methods in [[ChangedInstanceIds]], such as [[ChangedInstanceIds.addCustomElementChange]], [[ChangedInstanceIds.addCustomModelChange]] and other.
    * @param sourceDbChanges the ChangedInstanceIds already populated by the exporter with the changes in source changesets, if any, passed to the transformer.
    * @note Its expected that this function be overridden by a subclass of transformer if it needs to modify sourceDbChanges.
+   * @note `sourceDbChanges` already marks as inserted the unchanged parents of the changed elements in the source changesets that are not in the target, for example because they were deleted there.
+   * This happens for every changed element, including one that [[shouldExportElement]] rejects, and is not repeated for changes added here: when adding an element whose parent is not in the target, add the parent too.
    */
   protected async addCustomChanges(
     _sourceDbChanges: ChangedInstanceIds
@@ -2511,13 +2581,15 @@ export class IModelTransformer extends IModelExportHandler {
    * @param deletion the deleted source relationship.
    * @param resolver finds the targets of the endpoints, using lookups read for the whole deletion batch.
    * @param isReverseSync whether this is a reverse synchronization. Relationship provenance is only queried otherwise.
+   * @param wasRecreated whether the source has the relationship again. See [[findRecreatedRelationshipIds]].
    * @note The relationship's own provenance is still queried per relationship. That happens only with ESA relationship
    * provenance or when an endpoint cannot be resolved, and the query needs the relationship's endpoints in the target.
    */
   private async processDeletedRelationship(
     deletion: RelationshipDeletionRecord,
     resolver: DeletionTargetResolver,
-    isReverseSync: boolean
+    isReverseSync: boolean,
+    wasRecreated: boolean
   ): Promise<void> {
     const { ecInstanceId } = deletion;
     const classFullName = this.sourceDb.getClassNameFromId(deletion.ecClassId);
@@ -2540,6 +2612,14 @@ export class IModelTransformer extends IModelExportHandler {
         this._options.forceExternalSourceAspectProvenance && !isReverseSync
           ? (await queryRelationshipProvenance())?.aspectId
           : undefined;
+      if (wasRecreated) {
+        // The target relationship now belongs to the recreated source relationship, so only the old provenance aspect is deleted.
+        this._deletedSourceRelationshipData?.set(ecInstanceId, {
+          classFullName,
+          provenanceAspectId,
+        });
+        return;
+      }
       this._deletedSourceRelationshipData?.set(ecInstanceId, {
         classFullName,
         sourceIdInTarget,
@@ -2562,6 +2642,62 @@ export class IModelTransformer extends IModelExportHandler {
         );
       }
     }
+  }
+
+  /**
+   * Helper function for [[prepareSourceChanges]]. Finds the deleted source relationships that the source has again:
+   * a relationship of the same class between the elements that have the federation GUIDs of the deleted
+   * relationship's endpoints. Their target relationships must be kept.
+   * @note Only checked when this run skips changesets. A relationship is recreated after its delete, so without
+   * skipped changesets the recreation's insert is among the processed changes, and [[onExportRelationships]] keeps
+   * the target relationship. A skipped changeset can hold the insert instead, for example when a synchronization
+   * in the other direction inserted a deleted element again with its relationships.
+   * @note Relationships whose endpoints have no federation GUID are not checked.
+   */
+  private async findRecreatedRelationshipIds(
+    deletions: readonly RelationshipDeletionRecord[],
+    resolver: DeletionTargetResolver
+  ): Promise<ReadonlySet<Id64String>> {
+    const recreatedIds = new Set<Id64String>();
+    if (!this._changesetRangesOmitSkipped) return recreatedIds;
+
+    const findLiveElementId = (deletedEndpointId: Id64String) => {
+      const federationGuid = resolver.endpointFederationGuid(deletedEndpointId);
+      return federationGuid === undefined
+        ? undefined
+        : this.sourceDb.elements.getIdFromFederationGuid(federationGuid);
+    };
+    const lookupsByClass = new Map<
+      string,
+      Array<{ deletedId: Id64String; endpoints: SourceAndTarget }>
+    >();
+    for (const deletion of deletions) {
+      const sourceId = findLiveElementId(deletion.sourceECInstanceId);
+      if (sourceId === undefined) continue;
+      const targetId = findLiveElementId(deletion.targetECInstanceId);
+      if (targetId === undefined) continue;
+      const classFullName = this.sourceDb.getClassNameFromId(
+        deletion.ecClassId
+      );
+      const lookup = {
+        deletedId: deletion.ecInstanceId,
+        endpoints: { sourceId, targetId },
+      };
+      const lookups = lookupsByClass.get(classFullName);
+      if (lookups) lookups.push(lookup);
+      else lookupsByClass.set(classFullName, [lookup]);
+    }
+    for (const [classFullName, lookups] of lookupsByClass) {
+      const found = await this.sourceDb.relationships.queryInstancesProps(
+        classFullName,
+        lookups.map(({ endpoints }) => endpoints),
+        { usePrimaryConn: true }
+      );
+      lookups.forEach(({ deletedId }, index) => {
+        if (found[index] !== undefined) recreatedIds.add(deletedId);
+      });
+    }
+    return recreatedIds;
   }
 
   /**
