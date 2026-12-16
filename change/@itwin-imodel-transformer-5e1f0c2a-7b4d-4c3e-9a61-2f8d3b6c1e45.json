@@ -1,0 +1,7 @@
+{
+  "type": "major",
+  "comment": "Require iTwin.js 5.16.0 or later: raise all @itwin/core-* and @itwin/ecschema-* peer dependencies to ^5.16.0",
+  "packageName": "@itwin/imodel-transformer",
+  "email": "DanRod1999@users.noreply.github.com",
+  "dependentChangeType": "patch"
+}
