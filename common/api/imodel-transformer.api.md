@@ -480,6 +480,7 @@ export interface IModelTransformOptions {
     danglingReferencesBehavior?: "reject" | "ignore";
     enableProvenance?: boolean;
     forceExternalSourceAspectProvenance?: boolean;
+    includeSourceChannelRootAspects?: boolean;
     includeSourceProvenance?: boolean;
     loadSourceGeometry?: boolean;
     noDetachChangeCache?: boolean;
