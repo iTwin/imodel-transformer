@@ -391,6 +391,25 @@ export class ProvenanceManager {
     );
   }
 
+  /** Returns the source relationships whose source element is one of `sourceElementIds`.
+   * In a forward synchronization, the transformer's Relationship provenance on a target element identifies one of these relationships.
+   */
+  public async querySourceRelationshipIds(
+    sourceElementIds: ReadonlySet<Id64String>
+  ): Promise<Set<Id64String>> {
+    const relationshipIds = new Set<Id64String>();
+    if (sourceElementIds.size === 0) return relationshipIds;
+    for await (const row of this._context.sourceDb.createQueryReader(
+      `SELECT rel.ECInstanceId id FROM bis.ElementRefersToElements rel
+        INNER JOIN IdSet(:sourceElementIds) ids ON ids.id = rel.SourceECInstanceId`,
+      new QueryBinder().bindIdSet("sourceElementIds", sourceElementIds),
+      { usePrimaryConn: true }
+    )) {
+      relationshipIds.add(row.id);
+    }
+    return relationshipIds;
+  }
+
   /**
    * Returns the target scope elements of other transformations whose Element and Relationship
    * ExternalSourceAspects appear on the supplied target elements.

@@ -97,6 +97,10 @@ import {
 import { relationshipEndpointsKey } from "./RelationshipEndpointsKey.js";
 import { IModelImporter, OptimizeGeometryOptions } from "./IModelImporter.js";
 import type { ElementAspectExportCompletion } from "./ElementAspectExportCoordinator.js";
+import {
+  externalSourceAspectKey,
+  isSameClass,
+} from "./ElementAspectCleanup.js";
 import { TransformerLoggerCategory } from "./TransformerLoggerCategory.js";
 import { IModelCloneContext } from "./IModelCloneContext.js";
 import type { IModelTransformContext } from "./IModelTransformContext.js";
@@ -432,6 +436,15 @@ export class IModelTransformer extends IModelExportHandler {
 
   /** Target scopes of other transformations whose provenance the current ElementAspect owner batch preserves. */
   private _otherProvenanceScopeIds: ReadonlySet<Id64String> = new Set();
+  /** Whether the current owner batch tells this transformation's own provenance in the current target scope apart from provenance cloned from the source. True for forward synchronizations with `includeSourceProvenance`. */
+  private _identifiesOwnProvenance = false;
+  /** Source relationships of the current owner batch. Relationship provenance in the current target scope that identifies one of them is this transformation's own. */
+  private _ownRelationshipProvenanceIds: ReadonlySet<Id64String> = new Set();
+  /** Source elements of the current owner batch by their target element. Element provenance in the current target scope that identifies the source element of its owner is this transformation's own. */
+  private _ownElementProvenanceIds: ReadonlyMap<
+    Id64String,
+    ReadonlySet<Id64String>
+  > = new Map();
 
   /**
    * Tracks target element IDs that were remapped by Code during the current
@@ -2073,38 +2086,84 @@ export class IModelTransformer extends IModelExportHandler {
     excludedElementAspectClassFullNames: ReadonlySet<string>,
     elementIds?: ReadonlySet<Id64String>
   ): Promise<ElementAspectExportCompletion | undefined> {
+    this.resetElementAspectBatchProvenance();
     if (!this.exporter.visitElements) return undefined;
 
     if (elementIds === undefined) return undefined;
 
     const targetElementIds = new Set<Id64String>();
+    const sourceElementIdsByTarget = new Map<Id64String, Set<Id64String>>();
     for (const sourceElementId of elementIds) {
       const targetElementId = this.context.findTargetElementId(sourceElementId);
       if (Id64.isValid(targetElementId)) {
         targetElementIds.add(targetElementId);
+        const sourceIds =
+          sourceElementIdsByTarget.get(targetElementId) ?? new Set();
+        sourceIds.add(sourceElementId);
+        sourceElementIdsByTarget.set(targetElementId, sourceIds);
       }
     }
 
     // Element and Relationship provenance of other target scopes on shared target elements
     // must survive cleanup. Without includeSourceProvenance, cleanup never touches ExternalSourceAspects.
-    this._otherProvenanceScopeIds = this._options.includeSourceProvenance
+    const otherProvenanceScopeIds = this._options.includeSourceProvenance
       ? await this._provenanceManager.queryOtherTargetScopeElementIds(
           targetElementIds
         )
-      : new Set();
+      : new Set<Id64String>();
+    // Provenance cloned from the source can also be scoped to the current target scope. In a forward
+    // synchronization, this transformation's own provenance is told apart by what it identifies, so that
+    // cloned provenance follows the source instead of being kept and cloned again on every run.
+    // The remapped element IDs can't tell them apart: tracked elements are remapped from every
+    // Element provenance in the current target scope, including cloned provenance.
+    const identifiesOwnProvenance =
+      !!this._options.includeSourceProvenance &&
+      !(await this.getIsReverseSynchronization());
+    const ownRelationshipProvenanceIds = identifiesOwnProvenance
+      ? await this._provenanceManager.querySourceRelationshipIds(elementIds)
+      : new Set<Id64String>();
+
+    this._otherProvenanceScopeIds = otherProvenanceScopeIds;
+    this._identifiesOwnProvenance = identifiesOwnProvenance;
+    this._ownRelationshipProvenanceIds = ownRelationshipProvenanceIds;
+    if (identifiesOwnProvenance)
+      this._ownElementProvenanceIds = sourceElementIdsByTarget;
 
     const cleanup = this.importer.elementAspectCleanup;
-    await cleanup.collect(
-      targetElementIds,
-      excludedElementAspectClassFullNames,
-      (aspect) =>
-        isTransformerProvenanceAspect(aspect, this.targetScopeElementId) ||
-        this.isOtherScopeProvenanceAspect(aspect)
-    );
+    try {
+      await cleanup.collect(
+        targetElementIds,
+        excludedElementAspectClassFullNames,
+        (aspect) => this.isProtectedProvenanceAspect(aspect)
+      );
+    } catch (error) {
+      this.resetElementAspectBatchProvenance();
+      throw error;
+    }
     return async (exported) => {
-      if (exported) await cleanup.deleteUnretained();
-      else cleanup.discard();
+      try {
+        if (exported) await cleanup.deleteUnretained();
+        else cleanup.discard();
+      } finally {
+        this.resetElementAspectBatchProvenance();
+      }
     };
+  }
+
+  /** Forgets the provenance identified for an ElementAspect owner batch, so aspects imported outside a batch use the current target scope rule. */
+  private resetElementAspectBatchProvenance(): void {
+    this._otherProvenanceScopeIds = new Set();
+    this._identifiesOwnProvenance = false;
+    this._ownRelationshipProvenanceIds = new Set();
+    this._ownElementProvenanceIds = new Map();
+  }
+
+  /** Whether cleanup keeps `aspect` as transformer provenance in the current owner batch. */
+  private isProtectedProvenanceAspect(aspect: ElementAspect): boolean {
+    if (this.isOtherScopeProvenanceAspect(aspect)) return true;
+    return this._identifiesOwnProvenance
+      ? this.isOwnProvenanceAspect(aspect)
+      : isTransformerProvenanceAspect(aspect, this.targetScopeElementId);
   }
 
   /** Whether `aspect` is Element or Relationship provenance of another target scope on a shared target element. */
@@ -2119,13 +2178,63 @@ export class IModelTransformer extends IModelExportHandler {
     );
   }
 
+  /** Whether `aspect` is provenance that this forward synchronization writes for the current target scope, rather than provenance cloned from the source. */
+  private isOwnProvenanceAspect(aspect: ElementAspect): boolean {
+    if (!(aspect instanceof ExternalSourceAspect)) return false;
+    // Each target scope keeps the Scope provenance of the one source that transforms into it.
+    if (aspect.kind === ExternalSourceAspect.Kind.Scope)
+      return (
+        aspect.element.id === this.targetScopeElementId &&
+        aspect.scope?.id === IModel.rootSubjectId &&
+        aspect.identifier === this.sourceDb.iModelId
+      );
+    if (aspect.scope?.id !== this.targetScopeElementId) return false;
+    if (aspect.kind === ExternalSourceAspect.Kind.Element)
+      return (
+        this._ownElementProvenanceIds
+          .get(aspect.element.id)
+          ?.has(aspect.identifier) ?? false
+      );
+    if (aspect.kind === ExternalSourceAspect.Kind.Relationship)
+      return this._ownRelationshipProvenanceIds.has(aspect.identifier);
+    return false;
+  }
+
   /** Whether `aspect` is transformer provenance that cleanup preserved and source aspects must not overwrite. */
   private isPreservedProvenanceAspect(aspect: ElementMultiAspect): boolean {
+    if (this._identifiesOwnProvenance)
+      return this.isProtectedProvenanceAspect(aspect);
     return (
       (aspect instanceof ExternalSourceAspect &&
         aspect.scope?.id === this.targetScopeElementId) ||
       this.isOtherScopeProvenanceAspect(aspect)
     );
+  }
+
+  /** Returns the IDs of the owner's preserved provenance aspects by ExternalSourceAspect key, when source provenance is told apart from it. */
+  private preservedProvenanceIdsByKey(
+    ownerId: Id64String
+  ): Map<string, Id64String> {
+    const idsByKey = new Map<string, Id64String>();
+    if (!this._identifiesOwnProvenance) return idsByKey;
+    const aspects =
+      this.importer.elementAspectCleanup.getAspects(
+        ownerId,
+        ExternalSourceAspect.classFullName
+      ) ??
+      this.targetDb.elements
+        .getAspects(ownerId, ExternalSourceAspect.classFullName)
+        .filter((aspect) =>
+          isSameClass(aspect, ExternalSourceAspect.classFullName)
+        );
+    for (const aspect of aspects) {
+      if (
+        aspect instanceof ExternalSourceAspect &&
+        this.isPreservedProvenanceAspect(aspect)
+      )
+        idsByKey.set(externalSourceAspectKey(aspect), aspect.id);
+    }
+    return idsByKey;
   }
 
   /** Override of [IModelExportHandler.onExportElementUniqueAspect]($transformer) that imports an ElementUniqueAspect into the target iModel when it is exported from the source iModel.
@@ -2159,12 +2268,31 @@ export class IModelTransformer extends IModelExportHandler {
         this._partiallyCommittedAspectIds.add(a.id);
       }
     }
-    const targetIds = await this.importer.importElementMultiAspects(
-      await Promise.all(targetAspectPropsArray),
+    const targetAspectProps = await Promise.all(targetAspectPropsArray);
+    const targetIds = new Array<Id64String>(targetAspectProps.length);
+    // A source aspect with the same key as preserved provenance on the owner maps to it,
+    // since adding it beside the preserved aspect would add another copy on every run.
+    const preservedIdsByKey =
+      targetAspectProps.length > 0
+        ? this.preservedProvenanceIdsByKey(targetAspectProps[0].element.id)
+        : new Map<string, Id64String>();
+    const importedIndices: number[] = [];
+    targetAspectProps.forEach((props, index) => {
+      const preservedId = isSameClass(props, ExternalSourceAspect.classFullName)
+        ? preservedIdsByKey.get(
+            externalSourceAspectKey(props as ExternalSourceAspectProps)
+          )
+        : undefined;
+      if (preservedId !== undefined) targetIds[index] = preservedId;
+      else importedIndices.push(index);
+    });
+    const importedIds = await this.importer.importElementMultiAspects(
+      importedIndices.map((index) => targetAspectProps[index]),
       (a) =>
         !this._options.includeSourceProvenance ||
         !this.isPreservedProvenanceAspect(a)
     );
+    importedIndices.forEach((index, i) => (targetIds[index] = importedIds[i]));
     for (let i = 0; i < targetIds.length; ++i) {
       this.context.remapElementAspect(sourceAspects[i].id, targetIds[i]);
     }
