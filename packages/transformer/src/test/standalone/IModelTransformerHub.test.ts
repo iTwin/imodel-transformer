@@ -22,6 +22,7 @@ import {
   DocumentListModel,
   Drawing,
   DrawingModel,
+  EditTxn,
   // eslint-disable-next-line @typescript-eslint/no-redeclare
   Element,
   ElementGroupsMembers,
@@ -31,6 +32,7 @@ import {
   ExternalSourceAspect,
   GenericSchema,
   GeometricModel,
+  GeometryPart,
   IModelDb,
   IModelHost,
   IModelJsFs,
@@ -44,12 +46,13 @@ import {
   SnapshotDb,
   SpatialCategory,
   SpatialViewDefinition,
+  SubCategory,
   Subject,
   SubjectOwnsPartitionElements,
   SubjectOwnsSubjects,
   withEditTxn,
 } from "@itwin/core-backend";
-import * as TestUtils from "../TestUtils";
+import * as TestUtils from "../TestUtils/index.js";
 import {
   AccessToken,
   DbResult,
@@ -63,12 +66,14 @@ import {
 } from "@itwin/core-bentley";
 import {
   BisCodeSpec,
+  ChangesetFileProps,
   Code,
   ColorDef,
   DefinitionElementProps,
   ElementProps,
   ExternalSourceAspectProps,
   GeometricElementProps,
+  GeometryPartProps,
   IModel,
   IModelError,
   IModelVersion,
@@ -76,6 +81,7 @@ import {
   ModelProps,
   PhysicalElementProps,
   Placement3d,
+  RelationshipProps,
   SpatialViewDefinitionProps,
   SubCategoryAppearance,
   SubjectProps,
@@ -88,10 +94,11 @@ import {
   IModelTransformer,
   IModelTransformerError,
   IModelTransformOptions,
+  initializeBranchProvenance,
   ProcessChangesOptions,
   TransformerLoggerCategory,
-} from "../../imodel-transformer";
-import { ProvenanceManager } from "../../ProvenanceManager";
+} from "../../imodel-transformer.js";
+import { ProvenanceManager } from "../../ProvenanceManager.js";
 import {
   assertTransformerError,
   CountingIModelImporter,
@@ -103,10 +110,10 @@ import {
   PhysicalModelConsolidator,
   TestIModelTransformer,
   TransformerExtensiveTestScenario as TransformerExtensiveTestScenario,
-} from "../IModelTransformerUtils";
-import { KnownTestLocations } from "../TestUtils/KnownTestLocations";
-import { IModelTestUtils } from "../TestUtils/IModelTestUtils";
-import { transformerTestHub } from "../TestUtils/TransformerTestHub";
+} from "../IModelTransformerUtils.js";
+import { KnownTestLocations } from "../TestUtils/KnownTestLocations.js";
+import { IModelTestUtils } from "../TestUtils/IModelTestUtils.js";
+import { transformerTestHub } from "../TestUtils/TransformerTestHub.js";
 
 import {
   assertElemState,
@@ -116,7 +123,7 @@ import {
   Timeline,
   TimelineIModelElemState,
   TimelineIModelState,
-} from "../TestUtils/TimelineTestUtil";
+} from "../TestUtils/TimelineTestUtil.js";
 
 const { count } = IModelTestUtils;
 const countElementExternalSourceAspects = (
@@ -130,6 +137,20 @@ const countElementExternalSourceAspects = (
         (aspect as ExternalSourceAspect).kind ===
         ExternalSourceAspect.Kind.Element
     ).length;
+
+/** Records the changeset files downloaded until `restore` is called. */
+function recordChangesetDownloads() {
+  const files: ChangesetFileProps[] = [];
+  const download = BriefcaseManager.downloadChangesets.bind(BriefcaseManager);
+  const spy = vi
+    .spyOn(BriefcaseManager, "downloadChangesets")
+    .mockImplementation(async (args) => {
+      const downloaded = await download(args);
+      files.push(...downloaded);
+      return downloaded;
+    });
+  return { files, restore: () => spy.mockRestore() };
+}
 
 describe("IModelTransformerHub", () => {
   const outputDir = path.join(
@@ -529,6 +550,392 @@ describe("IModelTransformerHub", () => {
     }
   });
 
+  it("keeps a category that target-only elements still use when the source deletes it, and does not retry the deletion", async () => {
+    const sourceIModelId = await createPopulatedIModelHubIModel(
+      IModelTransformerTestUtils.generateUniqueName("KeptCategorySource")
+    );
+    const targetIModelId = await createPopulatedIModelHubIModel(
+      IModelTransformerTestUtils.generateUniqueName("KeptCategoryTarget")
+    );
+    let sourceDb: BriefcaseDb | undefined;
+    let targetDb: BriefcaseDb | undefined;
+    const warningSpy = vi.spyOn(Logger, "logWarning");
+    const deleteSpy = vi.spyOn(IModelImporter.prototype, "deleteElements");
+    const keptWarnings = () =>
+      warningSpy.mock.calls.filter(([, message]) =>
+        String(message).startsWith("Kept ")
+      );
+
+    try {
+      sourceDb = await HubWrappers.downloadAndOpenBriefcase({
+        accessToken,
+        iTwinId,
+        iModelId: sourceIModelId,
+      });
+      targetDb = await HubWrappers.downloadAndOpenBriefcase({
+        accessToken,
+        iTwinId,
+        iModelId: targetIModelId,
+      });
+      await sourceDb.locks.acquireLocks({ shared: "0x10", exclusive: "0x1" });
+      await targetDb.locks.acquireLocks({ shared: "0x10", exclusive: "0x1" });
+
+      const insertPhysicalObject = (
+        txn: EditTxn,
+        modelId: Id64String,
+        categoryId: Id64String,
+        name: string
+      ) =>
+        txn.insertElement({
+          classFullName: PhysicalObject.classFullName,
+          model: modelId,
+          category: categoryId,
+          code: new Code({ scope: "0x1", spec: "0x1", value: name }),
+          userLabel: name,
+        } as PhysicalElementProps);
+      const source = withEditTxn(sourceDb, "insert source data", (txn) => {
+        const modelId = PhysicalModel.insert(
+          txn,
+          IModel.rootSubjectId,
+          "SourceModel"
+        );
+        const categoryId = SpatialCategory.insert(
+          txn,
+          IModel.dictionaryId,
+          "SourceCategory",
+          {}
+        );
+        const elementId = insertPhysicalObject(
+          txn,
+          modelId,
+          categoryId,
+          "SourceElement"
+        );
+        return { modelId, categoryId, elementId };
+      });
+      await sourceDb.pushChanges({
+        accessToken,
+        description: "Initial source data",
+        retainLocks: true,
+      });
+      const sourceCategoryFederationGuid = sourceDb.elements.getElement(
+        source.categoryId
+      ).federationGuid;
+      expect(sourceCategoryFederationGuid).to.not.be.undefined;
+
+      const processAllEditTxn = createStartedEditTxn(targetDb);
+      const processAllTransformer = new IModelTransformer({
+        source: sourceDb,
+        target: processAllEditTxn,
+      });
+      await processAllTransformer.process();
+      processAllTransformer.dispose();
+      processAllEditTxn.end();
+      await targetDb.pushChanges({
+        accessToken,
+        description: "Initial processAll transformation",
+        retainLocks: true,
+      });
+
+      const processChanges = async (description: string) => {
+        const editTxn = createStartedEditTxn(targetDb!);
+        const transformer = new IModelTransformer(
+          { source: sourceDb!, target: editTxn },
+          { argsForProcessChanges: {} }
+        );
+        await transformer.process();
+        transformer.dispose();
+        editTxn.end();
+        await targetDb!.pushChanges({
+          accessToken,
+          description,
+          retainLocks: true,
+        });
+      };
+
+      const targetCategoryId = targetDb.elements.queryElementIdByCode(
+        SpatialCategory.createCode(
+          targetDb,
+          IModel.dictionaryId,
+          "SourceCategory"
+        )
+      )!;
+      const targetModelId = IModelTestUtils.queryByCodeValue(
+        targetDb,
+        "SourceModel"
+      );
+      const targetOnlyId = withEditTxn(targetDb, "insert target-only", (txn) =>
+        insertPhysicalObject(txn, targetModelId, targetCategoryId, "TargetOnly")
+      );
+      await targetDb.pushChanges({
+        accessToken,
+        description: "Insert target-only element",
+        retainLocks: true,
+      });
+
+      withEditTxn(sourceDb, "delete element and category", (txn) => {
+        txn.deleteElement(source.elementId);
+        txn.deleteDefinitionElements([source.categoryId]);
+      });
+      await sourceDb.pushChanges({
+        accessToken,
+        description: "Delete source element and category",
+        retainLocks: true,
+      });
+      await processChanges("Process source category deletion");
+
+      const expectCategoryKeptWithProvenance = () => {
+        // Provenance is the FederationGuid shared with the source category.
+        expect(
+          targetDb!.elements.tryGetElement(targetCategoryId)?.federationGuid
+        ).to.equal(sourceCategoryFederationGuid);
+      };
+      expect(
+        IModelTestUtils.queryByCodeValue(targetDb, "SourceElement")
+      ).to.equal(Id64.invalid);
+      expectCategoryKeptWithProvenance();
+      expect(keptWarnings()).to.have.length(1);
+      expect(keptWarnings()[0][1]).to.contain(targetCategoryId);
+      expect(keptWarnings()[0][1]).to.contain(targetOnlyId);
+
+      // Once nothing uses the category, a later sync still doesn't delete it: its source deletion was already processed.
+      withEditTxn(targetDb, "delete target-only", (txn) =>
+        txn.deleteElement(targetOnlyId)
+      );
+      await targetDb.pushChanges({
+        accessToken,
+        description: "Delete target-only element",
+        retainLocks: true,
+      });
+      withEditTxn(sourceDb, "insert later source data", (txn) => {
+        const categoryId = SpatialCategory.insert(
+          txn,
+          IModel.dictionaryId,
+          "LaterCategory",
+          {}
+        );
+        insertPhysicalObject(txn, source.modelId, categoryId, "LaterElement");
+      });
+      await sourceDb.pushChanges({
+        accessToken,
+        description: "Insert later source element",
+        retainLocks: true,
+      });
+      warningSpy.mockClear();
+      deleteSpy.mockClear();
+      await processChanges("Process later source change");
+
+      expect(
+        IModelTestUtils.queryByCodeValue(targetDb, "LaterElement")
+      ).to.not.equal(Id64.invalid);
+      expectCategoryKeptWithProvenance();
+      expect(keptWarnings()).to.have.length(0);
+      for (const [elementIds] of deleteSpy.mock.calls)
+        expect(elementIds.has(targetCategoryId)).to.be.false;
+    } finally {
+      warningSpy.mockRestore();
+      deleteSpy.mockRestore();
+      if (sourceDb)
+        await HubWrappers.closeAndDeleteBriefcaseDb(accessToken, sourceDb);
+      if (targetDb)
+        await HubWrappers.closeAndDeleteBriefcaseDb(accessToken, targetDb);
+      await transformerTestHub.deleteIModel({
+        accessToken,
+        iTwinId,
+        iModelId: sourceIModelId,
+      });
+      await transformerTestHub.deleteIModel({
+        accessToken,
+        iTwinId,
+        iModelId: targetIModelId,
+      });
+    }
+  });
+
+  it("keeps a geometry part that a target-only element places when the source deletes it", async () => {
+    const sourceIModelId = await createPopulatedIModelHubIModel(
+      IModelTransformerTestUtils.generateUniqueName("KeptPartSource")
+    );
+    const targetIModelId = await createPopulatedIModelHubIModel(
+      IModelTransformerTestUtils.generateUniqueName("KeptPartTarget")
+    );
+    let sourceDb: BriefcaseDb | undefined;
+    let targetDb: BriefcaseDb | undefined;
+    const warningSpy = vi.spyOn(Logger, "logWarning");
+
+    try {
+      sourceDb = await HubWrappers.downloadAndOpenBriefcase({
+        accessToken,
+        iTwinId,
+        iModelId: sourceIModelId,
+      });
+      targetDb = await HubWrappers.downloadAndOpenBriefcase({
+        accessToken,
+        iTwinId,
+        iModelId: targetIModelId,
+      });
+      await sourceDb.locks.acquireLocks({ shared: "0x10", exclusive: "0x1" });
+      await targetDb.locks.acquireLocks({ shared: "0x10", exclusive: "0x1" });
+
+      const size = Point3d.create(1, 1, 1);
+      const insertPartUser = (
+        txn: EditTxn,
+        modelId: Id64String,
+        categoryId: Id64String,
+        partId: Id64String,
+        name: string
+      ) =>
+        txn.insertElement({
+          classFullName: PhysicalObject.classFullName,
+          model: modelId,
+          category: categoryId,
+          code: new Code({ scope: "0x1", spec: "0x1", value: name }),
+          placement: { origin: [0, 0, 0], angles: {} },
+          geom: IModelTestUtils.createBox(
+            size,
+            categoryId,
+            IModelDb.getDefaultSubCategoryId(categoryId),
+            undefined,
+            partId
+          ),
+        } as PhysicalElementProps);
+      const source = withEditTxn(sourceDb, "insert source data", (txn) => {
+        const modelId = PhysicalModel.insert(
+          txn,
+          IModel.rootSubjectId,
+          "SourceModel"
+        );
+        const categoryId = SpatialCategory.insert(
+          txn,
+          IModel.dictionaryId,
+          "SourceCategory",
+          {}
+        );
+        const partId = txn.insertElement({
+          classFullName: GeometryPart.classFullName,
+          model: IModel.dictionaryId,
+          code: GeometryPart.createCode(
+            sourceDb!,
+            IModel.dictionaryId,
+            "SourcePart"
+          ),
+          geom: IModelTestUtils.createBox(size),
+        } as GeometryPartProps);
+        const elementId = insertPartUser(
+          txn,
+          modelId,
+          categoryId,
+          partId,
+          "SourceElement"
+        );
+        return { partId, elementId };
+      });
+      await sourceDb.pushChanges({
+        accessToken,
+        description: "Initial source data",
+        retainLocks: true,
+      });
+
+      const processAllEditTxn = createStartedEditTxn(targetDb);
+      const processAllTransformer = new IModelTransformer({
+        source: sourceDb,
+        target: processAllEditTxn,
+      });
+      await processAllTransformer.process();
+      processAllTransformer.dispose();
+      processAllEditTxn.end();
+      await targetDb.pushChanges({
+        accessToken,
+        description: "Initial processAll transformation",
+        retainLocks: true,
+      });
+
+      const targetPartId = targetDb.elements.queryElementIdByCode(
+        GeometryPart.createCode(targetDb, IModel.dictionaryId, "SourcePart")
+      )!;
+      expect(targetPartId).to.not.be.undefined;
+      const targetCategoryId = targetDb.elements.queryElementIdByCode(
+        SpatialCategory.createCode(
+          targetDb,
+          IModel.dictionaryId,
+          "SourceCategory"
+        )
+      )!;
+      const targetModelId = IModelTestUtils.queryByCodeValue(
+        targetDb,
+        "SourceModel"
+      );
+      const targetOnlyId = withEditTxn(targetDb, "insert target-only", (txn) =>
+        insertPartUser(
+          txn,
+          targetModelId,
+          targetCategoryId,
+          targetPartId,
+          "TargetOnly"
+        )
+      );
+      await targetDb.pushChanges({
+        accessToken,
+        description: "Insert target-only part user",
+        retainLocks: true,
+      });
+
+      withEditTxn(sourceDb, "delete element and part", (txn) => {
+        txn.deleteElement(source.elementId);
+        txn.deleteDefinitionElements([source.partId]);
+      });
+      await sourceDb.pushChanges({
+        accessToken,
+        description: "Delete source element and part",
+        retainLocks: true,
+      });
+
+      // Only native code reads geometry, so native deletion refuses the part instead of the transformer skipping it.
+      const editTxn = createStartedEditTxn(targetDb);
+      const transformer = new IModelTransformer(
+        { source: sourceDb, target: editTxn },
+        { argsForProcessChanges: {} }
+      );
+      await transformer.process();
+      transformer.dispose();
+      editTxn.end();
+      await targetDb.pushChanges({
+        accessToken,
+        description: "Process source part deletion",
+        retainLocks: true,
+      });
+
+      expect(
+        IModelTestUtils.queryByCodeValue(targetDb, "SourceElement")
+      ).to.equal(Id64.invalid);
+      expect(targetDb.elements.tryGetElement(targetPartId)).to.not.be.undefined;
+      expect(targetDb.elements.tryGetElement(targetOnlyId)).to.not.be.undefined;
+      const refusedWarnings = warningSpy.mock.calls.filter(([, message]) =>
+        String(message).includes("native deletion refused")
+      );
+      expect(refusedWarnings).to.have.length(1);
+      expect(refusedWarnings[0][1]).to.contain(
+        `${targetPartId} (BisCore:GeometryPart "SourcePart", DefinitionInUse)`
+      );
+    } finally {
+      warningSpy.mockRestore();
+      if (sourceDb)
+        await HubWrappers.closeAndDeleteBriefcaseDb(accessToken, sourceDb);
+      if (targetDb)
+        await HubWrappers.closeAndDeleteBriefcaseDb(accessToken, targetDb);
+      await transformerTestHub.deleteIModel({
+        accessToken,
+        iTwinId,
+        iModelId: sourceIModelId,
+      });
+      await transformerTestHub.deleteIModel({
+        accessToken,
+        iTwinId,
+        iModelId: targetIModelId,
+      });
+    }
+  });
+
   it("Transform source iModel to target iModel", async () => {
     const sourceIModelId = await createPopulatedIModelHubIModel(
       "TransformerSource",
@@ -820,8 +1227,8 @@ describe("IModelTransformerHub", () => {
         // expect some inserts from transforming the result of updateDb
         assert.equal(targetDbChanges.codeSpec.insertIds.size, 0);
         assert.equal(targetDbChanges.element.insertIds.size, 1);
-        // ElementAspect rebuilds may reinsert replaceable aspects after cleanup.
-        assert.isAtLeast(targetDbChanges.aspect.insertIds.size, 1);
+        // updateDb changes a multi-aspect, which is replaced.
+        assert.equal(targetDbChanges.aspect.insertIds.size, 1);
         assert.equal(targetDbChanges.model.insertIds.size, 0);
         assert.equal(targetDbChanges.relationship.insertIds.size, 2);
         // expect some updates from transforming the result of updateDb
@@ -1296,165 +1703,210 @@ describe("IModelTransformerHub", () => {
     }
   });
 
-  it("should be able to handle relationship delete using fedguids", async () => {
-    const masterIModelName = "MasterNewRelProvenanceFedGuids";
-    const masterSeedFileName = path.join(outputDir, `${masterIModelName}.bim`);
-    if (IModelJsFs.existsSync(masterSeedFileName))
-      IModelJsFs.removeSync(masterSeedFileName);
-    const masterSeedState = { 1: 1, 2: 1 };
-    const masterSeedDb = SnapshotDb.createEmpty(masterSeedFileName, {
-      rootSubject: { name: masterIModelName },
-    });
-    // masterSeedDb.nativeDb.setITwinId(iTwinId); // workaround for "ContextId was not properly setup in the checkpoint" issue
-    populateTimelineSeed(masterSeedDb, masterSeedState);
+  interface RelationshipDeleteCase {
+    name: string;
+    masterIModelName: string;
+    federationGuidMode: "preserved" | "null";
+    provenanceMode: "none" | "new" | "old";
+  }
+  const relationshipDeleteCases: readonly RelationshipDeleteCase[] = [
+    {
+      name: "should be able to handle relationship delete using fedguids",
+      masterIModelName: "MasterNewRelProvenanceFedGuids",
+      federationGuidMode: "preserved",
+      provenanceMode: "none",
+    },
+    {
+      name: "should be able to handle relationship delete using new relationship provenance method with no fedguids",
+      masterIModelName: "MasterNewRelProvenanceNoFedGuids",
+      federationGuidMode: "null",
+      provenanceMode: "new",
+    },
+    {
+      name: "should be able to handle relationship delete using old relationship provenance method with no fedguids",
+      masterIModelName: "MasterOldRelProvenanceNoFedGuids",
+      federationGuidMode: "null",
+      provenanceMode: "old",
+    },
+  ];
 
-    const masterSeed: TimelineIModelState = {
-      // HACK: we know this will only be used for seeding via its path and performCheckpoint
-      db: masterSeedDb as any as BriefcaseDb,
-      id: "master-seed",
-      state: masterSeedState,
-    };
-    let relIdInBranch: string | undefined;
-    const timeline: Timeline = [
-      { master: { seed: masterSeed } }, // masterSeedState is above
-      { branch1: { branch: "master" } },
-      {
-        branch1: {
-          manualUpdate(db) {
-            // Create relationship in branch iModel
-            withEditTxn(db, "insert branch relationship", (txn) => {
-              const sourceId = IModelTestUtils.queryByUserLabel(db, "1");
-              const targetId = IModelTestUtils.queryByUserLabel(db, "2");
-              const rel = ElementGroupsMembers.create(db, sourceId, targetId);
-              relIdInBranch = txn.insertRelationship(rel.toJSON());
-            });
-          },
-        },
-      },
-      {
-        master: {
-          sync: ["branch1"],
-        },
-      }, // first master<-branch1 reverse sync picking up new relationship from branch imodel
-      {
-        assert({ branch1 }) {
-          const aspects = branch1.db.elements.getAspects(
-            IModelTestUtils.queryByUserLabel(branch1.db, "1"),
-            ExternalSourceAspect.classFullName
-          ) as ExternalSourceAspect[];
-          expect(aspects.length).to.be.equal(0);
-        },
-      },
-      {
-        master: {
-          manualUpdate(db) {
-            // Delete relationship in master iModel
-            withEditTxn(db, "delete master relationship", (txn) => {
-              const rel = db.relationships.getInstance<ElementGroupsMembers>(
-                ElementGroupsMembers.classFullName,
-                {
-                  sourceId: IModelTestUtils.queryByUserLabel(db, "1"),
-                  targetId: IModelTestUtils.queryByUserLabel(db, "2"),
+  for (const testCase of relationshipDeleteCases) {
+    it(testCase.name, async () => {
+      // SEE: https://github.com/iTwin/imodel-transformer/issues/54 for the scenario this test exercises.
+      // Each case syncs a relationship from a branch to its master, deletes it in the master, and syncs the deletion back.
+      const masterSeedFileName = path.join(
+        outputDir,
+        `${testCase.masterIModelName}.bim`
+      );
+      if (IModelJsFs.existsSync(masterSeedFileName))
+        IModelJsFs.removeSync(masterSeedFileName);
+
+      let masterSeedDb: SnapshotDb | undefined;
+      let masterIModelId: GuidString | undefined;
+      let branchIModelId: GuidString | undefined;
+      let masterDb: BriefcaseDb | undefined;
+      let branchDb: BriefcaseDb | undefined;
+      let relIdInBranch: Id64String | undefined;
+
+      try {
+        const seedDb = SnapshotDb.createEmpty(masterSeedFileName, {
+          rootSubject: { name: testCase.masterIModelName },
+        });
+        masterSeedDb = seedDb;
+        const { modelId, categoryId } = withEditTxn(
+          seedDb,
+          "insert master seed model and category",
+          (txn) => ({
+            modelId: PhysicalModel.insert(
+              txn,
+              IModel.rootSubjectId,
+              "PhysicalModel"
+            ),
+            categoryId: SpatialCategory.insert(
+              txn,
+              IModel.dictionaryId,
+              "SpatialCategory",
+              new SubCategoryAppearance()
+            ),
+          })
+        );
+        withEditTxn(seedDb, "insert master seed elements", (txn) => {
+          for (const name of ["1", "2"]) {
+            const elementProps: PhysicalElementProps = {
+              classFullName: PhysicalObject.classFullName,
+              model: modelId,
+              category: categoryId,
+              code: new Code({
+                spec: IModelDb.rootSubjectId,
+                scope: IModelDb.rootSubjectId,
+                value: name,
+              }),
+              userLabel: name,
+              geom: IModelTransformerTestUtils.createBox(
+                Point3d.create(1, 1, 1)
+              ),
+              placement: {
+                origin: Point3d.create(0, 0, 0),
+                angles: YawPitchRollAngles.createDegrees(0, 0, 0),
+              },
+              jsonProperties: { updateState: 1 },
+            };
+            txn.insertElement(elementProps);
+          }
+        });
+
+        if (testCase.federationGuidMode === "null") {
+          const noFedGuidElemIds = seedDb.queryEntityIds({
+            from: "Bis.Element",
+            where: "UserLabel IN ('1','2')",
+          });
+          withEditTxn(seedDb, "null out fedguids", () => {
+            for (const elemId of noFedGuidElemIds)
+              seedDb.withSqliteStatement(
+                `UPDATE bis_Element SET FederationGuid=NULL WHERE Id=${elemId}`,
+                (s) => {
+                  expect(s.step()).to.equal(DbResult.BE_SQLITE_DONE);
                 }
               );
-              txn.deleteRelationship(rel.toJSON());
-            });
-          },
-        },
-      },
-      {
-        branch1: {
-          sync: ["master"],
-        },
-      }, // forward sync master->branch1 to pick up delete of relationship
-      {
-        assert({ branch1 }) {
-          // Expect relationship to be gone in branch iModel.
-          expect(relIdInBranch, "expected relationship id in branch to be set")
-            .to.not.be.undefined;
-          expect(() =>
-            branch1.db.relationships.getInstance<ElementGroupsMembers>(
-              ElementGroupsMembers.classFullName,
-              relIdInBranch!
-            )
-          ).to.throw(IModelError);
-        },
-      },
-    ];
+          });
+        }
+        seedDb.performCheckpoint();
 
-    const { tearDown } = await runTimeline(timeline, { iTwinId, accessToken });
-    await tearDown();
-  });
+        masterIModelId = await HubWrappers.recreateIModel({
+          accessToken,
+          iTwinId,
+          iModelName: testCase.masterIModelName,
+          noLocks: true,
+          version0: masterSeedFileName,
+        });
+        masterDb = await HubWrappers.downloadAndOpenBriefcase({
+          accessToken,
+          iTwinId,
+          iModelId: masterIModelId,
+        });
+        await saveAndPushChanges(
+          masterDb,
+          "seeded from 'master-seed' at point 0"
+        );
 
-  it("should be able to handle relationship delete using new relationship provenance method with no fedguids", async () => {
-    // SEE: https://github.com/iTwin/imodel-transformer/issues/54 for the scenario this test exercises
-    /** This test does the following:
-     *  sync master to branch with two elements, x and y, with NULL fed guid to force ESAs to be generated (For future relationship)
-     *  create relationship between x and y in branch imodel
-     *  reverse sync branch to master
-     *  delete relationship between x and y in master
-     *  forward sync to branch
-     *  expect relationship gets deleted in branch imodel.
-     */
-    const masterIModelName = "MasterNewRelProvenanceNoFedGuids";
-    const masterSeedFileName = path.join(outputDir, `${masterIModelName}.bim`);
-    if (IModelJsFs.existsSync(masterSeedFileName))
-      IModelJsFs.removeSync(masterSeedFileName);
-    const masterSeedState = { 1: 1, 2: 1 };
-    const masterSeedDb = SnapshotDb.createEmpty(masterSeedFileName, {
-      rootSubject: { name: masterIModelName },
-    });
-    // masterSeedDb.nativeDb.setITwinId(iTwinId); // workaround for "ContextId was not properly setup in the checkpoint" issue
-    populateTimelineSeed(masterSeedDb, masterSeedState);
-    const noFedGuidElemIds = masterSeedDb.queryEntityIds({
-      from: "Bis.Element",
-      where: "UserLabel IN ('1','2')",
-    });
-    withEditTxn(masterSeedDb, "null out fedguids", () => {
-      for (const elemId of noFedGuidElemIds)
-        masterSeedDb.withSqliteStatement(
-          `UPDATE bis_Element SET FederationGuid=NULL WHERE Id=${elemId}`,
-          (s) => {
-            expect(s.step()).to.equal(DbResult.BE_SQLITE_DONE);
+        branchIModelId = await HubWrappers.recreateIModel({
+          accessToken,
+          iTwinId,
+          iModelName: `${testCase.masterIModelName}-branch1`,
+          noLocks: true,
+          version0: masterDb.pathName,
+        });
+        branchDb = await HubWrappers.downloadAndOpenBriefcase({
+          accessToken,
+          iTwinId,
+          iModelId: branchIModelId,
+        });
+
+        await initializeBranchProvenance({
+          master: masterDb,
+          branch: branchDb,
+          targetScopeElementId: IModel.rootSubjectId,
+        });
+        await branchDb.pushChanges({
+          accessToken,
+          description: "initialized branch provenance",
+        });
+
+        withEditTxn(branchDb, "insert branch relationship", (txn) => {
+          const sourceId = IModelTestUtils.queryByUserLabel(branchDb!, "1");
+          const targetId = IModelTestUtils.queryByUserLabel(branchDb!, "2");
+          const rel = ElementGroupsMembers.create(
+            branchDb!,
+            sourceId,
+            targetId
+          );
+          relIdInBranch = txn.insertRelationship(rel.toJSON());
+        });
+        await branchDb.pushChanges({
+          accessToken,
+          description: "insert branch relationship",
+        });
+
+        const reverseSyncEditTxn = createStartedEditTxn(masterDb);
+        const reverseSyncSourceEditTxn = createStartedEditTxn(branchDb);
+        const reverseSyncer = new IModelTransformer(
+          { source: branchDb, target: reverseSyncEditTxn },
+          {
+            sourceEditTxn: reverseSyncSourceEditTxn,
+            argsForProcessChanges: {
+              startChangeset: { index: undefined },
+            },
           }
         );
-    });
-    masterSeedDb.performCheckpoint();
+        let reverseSyncSucceeded = false;
+        try {
+          if (testCase.provenanceMode === "old")
+            reverseSyncer["_forceOldRelationshipProvenanceMethod"] = true;
+          await reverseSyncer.process();
+          reverseSyncSucceeded = true;
+        } finally {
+          reverseSyncer.dispose();
+          reverseSyncEditTxn.end(reverseSyncSucceeded ? "save" : "abandon");
+          reverseSyncSourceEditTxn.end(
+            reverseSyncSucceeded ? "save" : "abandon"
+          );
+        }
+        await branchDb.pushChanges({
+          accessToken,
+          description: "reverse sync relationship",
+        });
+        await masterDb.pushChanges({
+          accessToken,
+          description: "reverse sync relationship",
+        });
 
-    const masterSeed: TimelineIModelState = {
-      // HACK: we know this will only be used for seeding via its path and performCheckpoint
-      db: masterSeedDb as any as BriefcaseDb,
-      id: "master-seed",
-      state: masterSeedState,
-    };
-    let relIdInBranch: string | undefined;
-    const timeline: Timeline = [
-      { master: { seed: masterSeed } }, // masterSeedState is above
-      { branch1: { branch: "master" } },
-      {
-        branch1: {
-          manualUpdate(db) {
-            // Create relationship in branch iModel
-            withEditTxn(db, "insert branch relationship", (txn) => {
-              const sourceId = IModelTestUtils.queryByUserLabel(db, "1");
-              const targetId = IModelTestUtils.queryByUserLabel(db, "2");
-              const rel = ElementGroupsMembers.create(db, sourceId, targetId);
-              relIdInBranch = txn.insertRelationship(rel.toJSON());
-            });
-          },
-        },
-      },
-      {
-        master: {
-          sync: ["branch1"],
-        },
-      }, // first master<-branch1 reverse sync picking up new relationship from branch imodel
-      {
-        assert({ branch1 }) {
-          const aspects = branch1.db.elements.getAspects(
-            IModelTestUtils.queryByUserLabel(branch1.db, "1"),
-            ExternalSourceAspect.classFullName
-          ) as ExternalSourceAspect[];
+        const aspects = branchDb.elements.getAspects(
+          IModelTestUtils.queryByUserLabel(branchDb, "1"),
+          ExternalSourceAspect.classFullName
+        ) as ExternalSourceAspect[];
+        if (testCase.provenanceMode === "none") {
+          expect(aspects.length).to.be.equal(0);
+        } else if (testCase.provenanceMode === "new") {
           expect(aspects.length).to.be.equal(2);
           for (const aspect of aspects) {
             if (aspect.kind === "Relationship") {
@@ -1464,127 +1916,8 @@ describe("IModelTransformerHub", () => {
                 .to.not.be.undefined;
             }
           }
-        },
-      },
-      {
-        master: {
-          manualUpdate(db) {
-            // Delete relationship in master iModel
-            withEditTxn(db, "delete master relationship", (txn) => {
-              const rel = db.relationships.getInstance<ElementGroupsMembers>(
-                ElementGroupsMembers.classFullName,
-                {
-                  sourceId: IModelTestUtils.queryByUserLabel(db, "1"),
-                  targetId: IModelTestUtils.queryByUserLabel(db, "2"),
-                }
-              );
-              txn.deleteRelationship(rel.toJSON());
-            });
-          },
-        },
-      },
-      {
-        branch1: {
-          sync: ["master"],
-        },
-      }, // forward sync master->branch1 to pick up delete of relationship
-      {
-        assert({ branch1 }) {
-          // Expect relationship to be gone in branch iModel.
-          expect(relIdInBranch, "expected relationship id in branch to be set")
-            .to.not.be.undefined;
-          expect(() =>
-            branch1.db.relationships.getInstance<ElementGroupsMembers>(
-              ElementGroupsMembers.classFullName,
-              relIdInBranch!
-            )
-          ).to.throw(IModelError);
-        },
-      },
-    ];
-
-    const { tearDown } = await runTimeline(timeline, { iTwinId, accessToken });
-    await tearDown();
-  });
-
-  it("should be able to handle relationship delete using old relationship provenance method with no fedguids", async () => {
-    // SEE: https://github.com/iTwin/imodel-transformer/issues/54 for the scenario this test exercises
-    /** This test does the following:
-     *  sync master to branch with two elements, x and y, with NULL fed guid to force ESAs to be generated (For future relationship)
-     *  create relationship between x and y in branch imodel
-     *  reverse sync branch to master with forceOldRelationshipProvenanceMethod = true
-     *  delete relationship between x and y in master
-     *  forward sync to branch
-     *  expect relationship gets deleted in branch imodel.
-     */
-    const masterIModelName = "MasterOldRelProvenanceNoFedGuids";
-    const masterSeedFileName = path.join(outputDir, `${masterIModelName}.bim`);
-    if (IModelJsFs.existsSync(masterSeedFileName))
-      IModelJsFs.removeSync(masterSeedFileName);
-    const masterSeedState = { 1: 1, 2: 1 };
-    const masterSeedDb = SnapshotDb.createEmpty(masterSeedFileName, {
-      rootSubject: { name: masterIModelName },
-    });
-    // masterSeedDb.nativeDb.setITwinId(iTwinId); // workaround for "ContextId was not properly setup in the checkpoint" issue
-    populateTimelineSeed(masterSeedDb, masterSeedState);
-    const noFedGuidElemIds = masterSeedDb.queryEntityIds({
-      from: "Bis.Element",
-      where: "UserLabel IN ('1','2')",
-    });
-    withEditTxn(masterSeedDb, "null out fedguids", () => {
-      for (const elemId of noFedGuidElemIds)
-        masterSeedDb.withSqliteStatement(
-          `UPDATE bis_Element SET FederationGuid=NULL WHERE Id=${elemId}`,
-          (s) => {
-            expect(s.step()).to.equal(DbResult.BE_SQLITE_DONE);
-          }
-        );
-    });
-    masterSeedDb.performCheckpoint();
-
-    const masterSeed: TimelineIModelState = {
-      // HACK: we know this will only be used for seeding via its path and performCheckpoint
-      db: masterSeedDb as any as BriefcaseDb,
-      id: "master-seed",
-      state: masterSeedState,
-    };
-    let relIdInBranch: string | undefined;
-    const setForceOldRelationshipProvenanceMethod = (
-      transformer: IModelTransformer
-    ) => (transformer["_forceOldRelationshipProvenanceMethod"] = true);
-    const timeline: Timeline = [
-      { master: { seed: masterSeed } }, // masterSeedState is above
-      { branch1: { branch: "master" } },
-      {
-        branch1: {
-          manualUpdate(db) {
-            // Create relationship in branch iModel
-            withEditTxn(db, "insert branch relationship", (txn) => {
-              const sourceId = IModelTestUtils.queryByUserLabel(db, "1");
-              const targetId = IModelTestUtils.queryByUserLabel(db, "2");
-              const rel = ElementGroupsMembers.create(db, sourceId, targetId);
-              relIdInBranch = txn.insertRelationship(rel.toJSON());
-            });
-          },
-        },
-      },
-      {
-        master: {
-          sync: [
-            "branch1",
-            {
-              initTransformer: setForceOldRelationshipProvenanceMethod,
-            },
-          ],
-        },
-      }, // first master<-branch1 reverse sync picking up new relationship from branch imodel
-      {
-        assert({ branch1 }) {
+        } else {
           // Lets make sure that forceOldRelationshipProvenance worked by reading the json properties of the ESA for the relationship.
-          const aspects = branch1.db.elements.getAspects(
-            IModelTestUtils.queryByUserLabel(branch1.db, "1"),
-            ExternalSourceAspect.classFullName
-          ) as ExternalSourceAspect[];
           expect(aspects.length).to.be.equal(2);
           let foundRelationshipAspect = false;
           for (const aspect of aspects) {
@@ -1597,59 +1930,106 @@ describe("IModelTransformerHub", () => {
             }
           }
           expect(foundRelationshipAspect).to.be.true;
-        },
-      },
-      {
-        master: {
-          manualUpdate(db) {
-            // Delete relationship in master iModel
-            withEditTxn(db, "delete master relationship", (txn) => {
-              const rel = db.relationships.getInstance<ElementGroupsMembers>(
-                ElementGroupsMembers.classFullName,
-                {
-                  sourceId: IModelTestUtils.queryByUserLabel(db, "1"),
-                  targetId: IModelTestUtils.queryByUserLabel(db, "2"),
-                }
-              );
-              txn.deleteRelationship(rel.toJSON());
-            });
-          },
-        },
-      },
-      {
-        branch1: {
-          sync: [
-            "master",
-            {
-              initTransformer: setForceOldRelationshipProvenanceMethod,
-            },
-          ],
-        },
-      }, // forward sync master->branch1 to pick up delete of relationship
-      {
-        assert({ branch1 }) {
-          // Expect relationship to be gone in branch iModel.
-          expect(relIdInBranch, "expected relationship id in branch to be set")
-            .to.not.be.undefined;
-          expect(() =>
-            branch1.db.relationships.getInstance<ElementGroupsMembers>(
-              ElementGroupsMembers.classFullName,
-              relIdInBranch!
-            )
-          ).to.throw(IModelError);
-        },
-      },
-    ];
+        }
 
-    const { tearDown } = await runTimeline(timeline, { iTwinId, accessToken });
-    await tearDown();
-  });
+        withEditTxn(masterDb, "delete master relationship", (txn) => {
+          const rel = masterDb!.relationships.getInstance<ElementGroupsMembers>(
+            ElementGroupsMembers.classFullName,
+            {
+              sourceId: IModelTestUtils.queryByUserLabel(masterDb!, "1"),
+              targetId: IModelTestUtils.queryByUserLabel(masterDb!, "2"),
+            }
+          );
+          txn.deleteRelationship(rel.toJSON());
+        });
+        await masterDb.pushChanges({
+          accessToken,
+          description: "delete master relationship",
+        });
+
+        const forwardSyncEditTxn = createStartedEditTxn(branchDb);
+        const forwardSyncer = new IModelTransformer(
+          {
+            source: masterDb,
+            target: forwardSyncEditTxn,
+          },
+          {
+            argsForProcessChanges: {
+              startChangeset: { index: undefined },
+            },
+          }
+        );
+        let forwardSyncSucceeded = false;
+        try {
+          if (testCase.provenanceMode === "old")
+            forwardSyncer["_forceOldRelationshipProvenanceMethod"] = true;
+          await forwardSyncer.process();
+          forwardSyncSucceeded = true;
+        } finally {
+          forwardSyncer.dispose();
+          forwardSyncEditTxn.end(forwardSyncSucceeded ? "save" : "abandon");
+        }
+        await branchDb.pushChanges({
+          accessToken,
+          description: "forward sync relationship deletion",
+        });
+
+        expect(relIdInBranch, "expected relationship id in branch to be set").to
+          .not.be.undefined;
+        expect(() =>
+          branchDb!.relationships.getInstance<ElementGroupsMembers>(
+            ElementGroupsMembers.classFullName,
+            relIdInBranch!
+          )
+        ).to.throw(IModelError);
+      } finally {
+        const cleanup = async (
+          description: string,
+          action: () => void | Promise<void>
+        ) => {
+          try {
+            await action();
+          } catch (error) {
+            // eslint-disable-next-line no-console
+            console.error(`Failed to clean up ${description}`, error);
+          }
+        };
+
+        if (masterDb)
+          await cleanup("master briefcase", async () => {
+            await HubWrappers.closeAndDeleteBriefcaseDb(accessToken, masterDb!);
+          });
+        if (branchDb)
+          await cleanup("branch briefcase", async () => {
+            await HubWrappers.closeAndDeleteBriefcaseDb(accessToken, branchDb!);
+          });
+        if (masterIModelId)
+          await cleanup("master iModel", async () => {
+            await transformerTestHub.deleteIModel({
+              iTwinId,
+              iModelId: masterIModelId!,
+            });
+          });
+        if (branchIModelId)
+          await cleanup("branch iModel", async () => {
+            await transformerTestHub.deleteIModel({
+              iTwinId,
+              iModelId: branchIModelId!,
+            });
+          });
+        if (masterSeedDb)
+          await cleanup("master seed", () => masterSeedDb!.close());
+      }
+    });
+  }
 
   it("should not include 'initialized branch provenance' changeset in a reverse sync", async () => {
-    const validateCsFileProps = (transformer: IModelTransformer) => {
-      const csFileProps = transformer["_csFileProps"];
+    let downloads: ReturnType<typeof recordChangesetDownloads> | undefined;
+    const validateCsFileProps = () => {
+      downloads!.restore();
+      expect(downloads!.files).not.toHaveLength(0);
       expect(
-        csFileProps?.some((csFileProp) =>
+        downloads!.files.some((csFileProp) =>
           csFileProp.description.includes("initialized branch provenance")
         )
       ).to.be.false;
@@ -1662,7 +2042,12 @@ describe("IModelTransformerHub", () => {
         master: {
           sync: [
             "branch",
-            { assert: { afterProcessChanges: validateCsFileProps } },
+            {
+              initTransformer: () => {
+                downloads = recordChangesetDownloads();
+              },
+              assert: { afterProcessChanges: validateCsFileProps },
+            },
           ],
         },
       },
@@ -2172,15 +2557,11 @@ describe("IModelTransformerHub", () => {
         targetDb.containsClass(ExternalSourceAspect.classFullName),
         "Expect BisCore to be updated and contain ExternalSourceAspect"
       );
-      const provenanceInitEditTxn = createStartedEditTxn(targetDb);
-      const provenanceInitializer = new IModelTransformer(
-        { source: sourceDb, target: provenanceInitEditTxn },
-        { wasSourceIModelCopiedToTarget: true }
-      );
-      await provenanceInitializer.processSchemas();
-      await provenanceInitializer.process();
-      provenanceInitializer.dispose();
-      provenanceInitEditTxn.end();
+      await initializeBranchProvenance({
+        master: sourceDb,
+        branch: targetDb,
+        targetScopeElementId: IModel.rootSubjectId,
+      });
 
       // update source (add model2 to model selector)
       // (it's important that we only change the model selector here to keep the changes isolated)
@@ -2505,17 +2886,15 @@ describe("IModelTransformerHub", () => {
     });
 
     // fork provenance init
-    const forkInitEditTxn = createStartedEditTxn(targetDb);
-    let transformer = new IModelTransformer(
-      { source: sourceDb, target: forkInitEditTxn },
-      { wasSourceIModelCopiedToTarget: true }
-    );
-    await transformer.process();
-    forkInitEditTxn.end();
+    await initializeBranchProvenance({
+      master: sourceDb,
+      branch: targetDb,
+      targetScopeElementId: IModel.rootSubjectId,
+    });
     await targetDb.pushChanges({ description: "fork init" });
-    const catIdInTarget = transformer.context.findTargetElementId(categoryId1);
-    const modelIdInTarget = transformer.context.findTargetElementId(modelId1);
-    transformer.dispose();
+    // The fork is a copy of the source, so element IDs are the same in both.
+    const catIdInTarget = categoryId1;
+    const modelIdInTarget = modelId1;
 
     // Push change to target db so we have changes to process during our reverse sync.
     await pushChangesets(targetDb, catIdInTarget, modelIdInTarget, 1);
@@ -2530,7 +2909,7 @@ describe("IModelTransformerHub", () => {
     // Reverse Sync to add a pendingsyncchangesetindex
     const reverseSyncEditTxn = createStartedEditTxn(sourceDb);
     const reverseSyncSourceEditTxn = createStartedEditTxn(targetDb);
-    transformer = new IModelTransformer(
+    let transformer = new IModelTransformer(
       { source: targetDb, target: reverseSyncEditTxn },
       { argsForProcessChanges: {}, sourceEditTxn: reverseSyncSourceEditTxn }
     );
@@ -2786,15 +3165,12 @@ describe("IModelTransformerHub", () => {
       });
 
       // fork provenance init
-      const forkInitEditTxn = createStartedEditTxn(targetDb);
-      let transformer = new IModelTransformer(
-        { source: sourceDb, target: forkInitEditTxn },
-        { wasSourceIModelCopiedToTarget: true }
-      );
-      await transformer.process();
-      forkInitEditTxn.end();
+      await initializeBranchProvenance({
+        master: sourceDb,
+        branch: targetDb,
+        targetScopeElementId: IModel.rootSubjectId,
+      });
       await targetDb.pushChanges({ description: "fork init" });
-      transformer.dispose();
 
       const {
         targetSubjectId: _targetSubjectId,
@@ -2835,7 +3211,7 @@ describe("IModelTransformerHub", () => {
       // running reverse synchronization
       const reverseSyncEditTxn = createStartedEditTxn(sourceDb);
       const reverseSyncSourceEditTxn = createStartedEditTxn(targetDb);
-      transformer = new IModelTransformer(
+      const transformer = new IModelTransformer(
         { source: targetDb, target: reverseSyncEditTxn },
         { argsForProcessChanges: {}, sourceEditTxn: reverseSyncSourceEditTxn }
       );
@@ -3041,15 +3417,11 @@ describe("IModelTransformerHub", () => {
         branchDb.containsClass(ExternalSourceAspect.classFullName),
         "Expect BisCore to be updated and contain ExternalSourceAspect"
       );
-      const branchInitEditTxn = createStartedEditTxn(branchDb);
-      const provenanceInitializer = new IModelTransformer(
-        { source: masterDb, target: branchInitEditTxn },
-        { wasSourceIModelCopiedToTarget: true }
-      );
-      await provenanceInitializer.processSchemas();
-      await provenanceInitializer.process();
-      provenanceInitializer.dispose();
-      branchInitEditTxn.end();
+      await initializeBranchProvenance({
+        master: masterDb,
+        branch: branchDb,
+        targetScopeElementId: IModel.rootSubjectId,
+      });
       await branchDb.pushChanges({ accessToken, description: "setup branch" });
 
       const modelToDeleteWithElem = {
@@ -4336,7 +4708,7 @@ describe("IModelTransformerHub", () => {
               pendingSyncChangesetIndices: [],
               reverseSyncVersion: ";0", // not synced yet
             }),
-          } as ExternalSourceAspectProps);
+          });
           targetScopeProvenanceProps = targetScopeProvenance;
         },
       },
@@ -4461,7 +4833,7 @@ describe("IModelTransformerHub", () => {
               pendingSyncChangesetIndices: [],
               reverseSyncVersion: ";0", // not synced yet
             }),
-          } as ExternalSourceAspectProps);
+          });
           targetScopeProvenanceProps = targetScopeProvenance;
         },
       },
@@ -4473,7 +4845,7 @@ describe("IModelTransformerHub", () => {
               txn.updateAspect({
                 ...targetScopeProvenanceProps!,
                 jsonProperties: undefined,
-              } as ExternalSourceAspectProps);
+              });
             });
           },
         },
@@ -4701,7 +5073,7 @@ describe("IModelTransformerHub", () => {
               pendingSyncChangesetIndices: [],
               reverseSyncVersion: ";0", // not synced yet
             }),
-          } as ExternalSourceAspectProps);
+          });
           targetScopeProvenanceProps = targetScopeProvenance;
         },
       },
@@ -4811,7 +5183,9 @@ describe("IModelTransformerHub", () => {
       {
         async assert({ master, branch }) {
           expect(master.db.changeset.index).to.equal(3);
-          expect(branch.db.changeset.index).to.equal(8);
+          // Branch init does not write forced element provenance, so one synchronization pushes
+          // an extra branch changeset that inserts it.
+          expect(branch.db.changeset.index).to.equal(9);
           expect(count(master.db, ExternalSourceAspect.classFullName)).to.equal(
             0
           );
@@ -4828,9 +5202,8 @@ describe("IModelTransformerHub", () => {
             return results;
           };
 
-          expect(count(branch.db, "bis.ExternalSourceAspect")).to.be.equal(
-            count(master.db, "bis.Element")
-          );
+          // Branch init only writes element provenance for elements without a FederationGuid, so
+          // forced aspects exist only for elements that a synchronization has since processed.
           expect(count(branch.db, "bis.Element")).to.be.equal(
             count(master.db, "bis.Element")
           );
@@ -4858,10 +5231,10 @@ describe("IModelTransformerHub", () => {
             targetScopeProvenance.jsonProperties
           );
           expect(targetScopeJsonProps).to.deep.subsetEqual({
-            pendingReverseSyncChangesetIndices: [8],
+            pendingReverseSyncChangesetIndices: [9],
             pendingSyncChangesetIndices: [3],
           });
-          expect(targetScopeJsonProps.reverseSyncVersion).to.match(/;7$/);
+          expect(targetScopeJsonProps.reverseSyncVersion).to.match(/;8$/);
         },
       },
       { branch: { sync: ["master"] } },
@@ -4937,7 +5310,7 @@ describe("IModelTransformerHub", () => {
                     ...rootSubjectFromBranch,
                     description: "test description",
                     jsonProperties: { test: 4 },
-                  } as SubjectProps);
+                  });
 
                   const realityDataSourcesElement =
                     branch.elements.getElementProps("0xe");
@@ -5246,7 +5619,6 @@ describe("IModelTransformerHub", () => {
       { master: { 3: 1 } },
       { branch: { branch: "master" } },
       { branch: { 1: 2, 4: 1 } },
-      // eslint-disable-next-line @typescript-eslint/no-shadow
       {
         assert({ master, branch }) {
           expect(master.db.changeset.index).to.equal(3);
@@ -5254,8 +5626,9 @@ describe("IModelTransformerHub", () => {
           expect(count(master.db, ExternalSourceAspect.classFullName)).to.equal(
             0
           );
+          // Every element has a FederationGuid, so branch init only writes the scope aspect.
           expect(count(branch.db, ExternalSourceAspect.classFullName)).to.equal(
-            9
+            1
           );
 
           const scopeProvenanceCandidates = branch.db.elements
@@ -5279,11 +5652,10 @@ describe("IModelTransformerHub", () => {
               pendingSyncChangesetIndices: [],
               reverseSyncVersion: ";0", // not synced yet
             }),
-          } as ExternalSourceAspectProps);
+          });
         },
       },
       { master: { sync: ["branch"] } },
-      // eslint-disable-next-line @typescript-eslint/no-shadow
       {
         assert({ master, branch }) {
           expect(master.db.changeset.index).to.equal(4);
@@ -5291,9 +5663,9 @@ describe("IModelTransformerHub", () => {
           expect(count(master.db, ExternalSourceAspect.classFullName)).to.equal(
             0
           );
-          // added because the root was modified
+          // The scope aspect plus forced provenance for the elements the reverse sync processed.
           expect(count(branch.db, ExternalSourceAspect.classFullName)).to.equal(
-            10
+            3
           );
 
           const scopeProvenanceCandidates = branch.db.elements
@@ -5732,14 +6104,12 @@ describe("IModelTransformerHub", () => {
         };
       });
 
-    // process change 1
-    const initialTargetEditTxn = createStartedEditTxn(targetDb);
-    let transformer = new IModelTransformer(
-      { source: sourceDb, target: initialTargetEditTxn },
-      { argsForProcessChanges: {}, wasSourceIModelCopiedToTarget: true }
-    );
-    await transformer.process();
-    initialTargetEditTxn.end();
+    // treat the target as a branch of the source that already contains change 1
+    await initializeBranchProvenance({
+      master: sourceDb,
+      branch: targetDb,
+      targetScopeElementId: IModel.rootSubjectId,
+    });
 
     // Update source iModel
     withEditTxn(sourceDb, "change 2 source", (txn) => {
@@ -5762,7 +6132,7 @@ describe("IModelTransformerHub", () => {
 
     // process change 2
     const changeTargetEditTxn = createStartedEditTxn(targetDb);
-    transformer = new IModelTransformer(
+    const transformer = new IModelTransformer(
       { source: sourceDb, target: changeTargetEditTxn },
       { argsForProcessChanges: {} }
     );
@@ -5776,6 +6146,100 @@ describe("IModelTransformerHub", () => {
     const subjectCount = queryReader.current.toArray()[0];
     expect(subjectCount).to.equal(3); // RootSubject + 2 created subjects
   });
+
+  for (const forceExternalSourceAspectProvenance of [true, false]) {
+    it(`should keep the master relationship when a branch relationship is replaced over the same endpoints during reverse sync (forceExternalSourceAspectProvenance=${forceExternalSourceAspectProvenance})`, async () => {
+      const masterSeedFileName = path.join(
+        outputDir,
+        `MasterReplacedRelationship${forceExternalSourceAspectProvenance}.bim`
+      );
+      if (IModelJsFs.existsSync(masterSeedFileName))
+        IModelJsFs.removeSync(masterSeedFileName);
+      const masterSeedState = { 1: 1, 2: 1 };
+      const masterSeedDb = SnapshotDb.createEmpty(masterSeedFileName, {
+        rootSubject: { name: "MasterReplacedRelationship" },
+      });
+      populateTimelineSeed(masterSeedDb, masterSeedState);
+      const masterSeed: TimelineIModelState = {
+        // HACK: we know this will only be used for seeding via its path and performCheckpoint
+        db: masterSeedDb as any as BriefcaseDb,
+        id: "master-seed",
+        state: masterSeedState,
+      };
+      const queryMember = (db: IModelDb) => {
+        const sourceId = IModelTestUtils.queryByUserLabel(db, "1");
+        const targetId = IModelTestUtils.queryByUserLabel(db, "2");
+        return {
+          sourceId,
+          targetId,
+          rel: db.relationships.tryGetInstance<ElementGroupsMembers>(
+            ElementGroupsMembers.classFullName,
+            { sourceId, targetId }
+          ),
+        };
+      };
+      let masterRelId: Id64String | undefined;
+
+      const timeline: Timeline = [
+        { master: { seed: masterSeed } },
+        {
+          master: {
+            manualUpdate(db) {
+              const { sourceId, targetId } = queryMember(db);
+              masterRelId = withEditTxn(db, "insert relationship", (txn) =>
+                txn.insertRelationship(
+                  ElementGroupsMembers.create(
+                    db,
+                    sourceId,
+                    targetId,
+                    0
+                  ).toJSON()
+                )
+              );
+            },
+          },
+        },
+        { branch1: { branch: "master" } },
+        {
+          branch1: {
+            manualUpdate(db) {
+              const { sourceId, targetId, rel } = queryMember(db);
+              assert(rel !== undefined);
+              withEditTxn(db, "replace relationship", (txn) => {
+                txn.deleteRelationship(rel.toJSON());
+                txn.insertRelationship(
+                  ElementGroupsMembers.create(
+                    db,
+                    sourceId,
+                    targetId,
+                    1
+                  ).toJSON()
+                );
+              });
+            },
+          },
+        },
+        { master: { sync: ["branch1"] } },
+        {
+          assert({ master }) {
+            expect(
+              count(master.db, ElementGroupsMembers.classFullName)
+            ).to.equal(1);
+            const { rel } = queryMember(master.db);
+            expect(rel?.id).to.equal(masterRelId);
+            expect(rel?.memberPriority).to.equal(1);
+          },
+        },
+      ];
+
+      const { tearDown } = await runTimeline(timeline, {
+        iTwinId,
+        accessToken,
+        transformerOpts: { forceExternalSourceAspectProvenance },
+      });
+      await tearDown();
+    });
+  }
 
   describe("addCustomChanges", () => {
     let sourceDb: BriefcaseDb;
@@ -6979,33 +7443,6 @@ describe("IModelTransformerHub", () => {
       await closeAndDeleteBriefcase(targetDb);
     });
 
-    it("identifies a relationship deletion missing an endpoint", async () => {
-      const editTxn = createStartedEditTxn(targetDb);
-      const transformer = new IModelTransformer({
-        source: sourceDb,
-        target: editTxn,
-      });
-      try {
-        await expectTransformerError(
-          transformer["processDeletedOp"](
-            {
-              ecInstanceId: "0x123",
-              ecClassId: "0x456",
-            },
-            new Map(),
-            true,
-            new Set<Id64String>(),
-            new Set<Id64String>()
-          ),
-          IModelTransformerError.ChangedInstanceMetadataMissing,
-          "Relationship deletion 0x123 is missing an endpoint."
-        );
-      } finally {
-        transformer.dispose();
-        editTxn.end();
-      }
-    });
-
     it("should skip unchanged parent elements but still export changed child elements during processChanges", async () => {
       // Create a model with a parent element and a child element
       const { parentElementId, childElementId } = withEditTxn(
@@ -7106,6 +7543,302 @@ describe("IModelTransformerHub", () => {
 
       transformer.dispose();
       secondEditTxn.end();
+    });
+
+    /** Rejects fixed elements, like a filter based on categories or a saved view. */
+    class RejectingTransformer extends IModelTransformer {
+      private readonly _rejectedIds: ReadonlySet<Id64String>;
+
+      public constructor(
+        source: IModelDb,
+        target: EditTxn,
+        rejectedIds: Id64String[],
+        options?: IModelTransformOptions
+      ) {
+        super({ source, target }, options);
+        this._rejectedIds = new Set(rejectedIds);
+      }
+
+      public override async shouldExportElement(sourceElement: Element) {
+        return !this._rejectedIds.has(sourceElement.id);
+      }
+    }
+
+    /** Transforms while rejecting the given elements, then pushes the target; abandons the target changes on failure. */
+    async function transformRejecting(
+      rejectedIds: Id64String[],
+      options?: IModelTransformOptions
+    ) {
+      const editTxn = createStartedEditTxn(targetDb);
+      const transformer = new RejectingTransformer(
+        sourceDb,
+        editTxn,
+        rejectedIds,
+        options
+      );
+      try {
+        await transformer.process();
+        editTxn.end();
+      } finally {
+        transformer.dispose();
+        if (editTxn.isActive) editTxn.end("abandon");
+      }
+      await targetDb.pushChanges({
+        description: "transform",
+        retainLocks: true,
+      });
+    }
+
+    const processChanges: IModelTransformOptions = {
+      argsForProcessChanges: {},
+    };
+
+    async function pushSource<T>(
+      description: string,
+      write: (txn: EditTxn) => T
+    ) {
+      const result = withEditTxn(sourceDb, description, write);
+      await sourceDb.pushChanges({ description, retainLocks: true });
+      return result;
+    }
+
+    /** Inserts a category that a full run rejects, then a subcategory under it. */
+    async function insertSubCategoryUnderRejectedCategory() {
+      const categoryId = await pushSource("insert category", (txn) =>
+        SpatialCategory.insert(
+          txn,
+          IModel.dictionaryId,
+          "RejectedCategory",
+          new SubCategoryAppearance()
+        )
+      );
+      await transformRejecting([categoryId]);
+      const subCategoryId = await pushSource("insert subcategory", (txn) =>
+        SubCategory.insert(
+          txn,
+          categoryId,
+          "NewSubCategory",
+          new SubCategoryAppearance()
+        )
+      );
+      return { categoryId, subCategoryId };
+    }
+
+    it("should skip a changed child when shouldExportElement rejects its unchanged parent", async () => {
+      const { categoryId } = await insertSubCategoryUnderRejectedCategory();
+
+      // Completing proves the subcategory was skipped: importing it without its category would throw.
+      await transformRejecting([categoryId], processChanges);
+    });
+
+    it("should throw DependencyMappingMissing when a changed child requires an unchanged parent that is not in the target", async () => {
+      const { categoryId, subCategoryId } =
+        await insertSubCategoryUnderRejectedCategory();
+
+      const shouldExport = vi.spyOn(
+        RejectingTransformer.prototype,
+        "shouldExportElement"
+      );
+
+      // The filter now accepts the category, but nobody added it in addCustomChanges.
+      await expectTransformerError(
+        transformRejecting([], processChanges),
+        IModelTransformerError.DependencyMappingMissing,
+        `Element ${subCategoryId} requires unchanged element ${categoryId}, which is not in the target iModel. Change processing does not insert unchanged elements; to insert element ${categoryId}, add it in addCustomChanges.`
+      );
+      // The traversal filtered the category; mapping the subcategory reuses that result.
+      expect(
+        shouldExport.mock.calls.filter(([element]) => element.id === categoryId)
+      ).to.have.length(1);
+      shouldExport.mockRestore();
+    });
+
+    it("should map a changed child's unchanged parent that is found in the target by Code", async () => {
+      const { categoryId, subCategoryId } =
+        await insertSubCategoryUnderRejectedCategory();
+      const targetCategoryId = withEditTxn(targetDb, "insert category", (txn) =>
+        SpatialCategory.insert(
+          txn,
+          IModel.dictionaryId,
+          "RejectedCategory",
+          new SubCategoryAppearance()
+        )
+      );
+      const onExportElement = vi.spyOn(
+        RejectingTransformer.prototype,
+        "onExportElement"
+      );
+
+      await transformRejecting([], processChanges);
+
+      expect(
+        targetDb.elements.queryElementIdByCode(
+          SubCategory.createCode(targetDb, targetCategoryId, "NewSubCategory")
+        )
+      ).to.not.equal(undefined);
+      // The lookup does not run export hooks for the unchanged category, which is never imported.
+      expect(
+        onExportElement.mock.calls.filter(
+          ([element]) => element.id === categoryId
+        )
+      ).to.have.length(0);
+      expect(
+        onExportElement.mock.calls.filter(
+          ([element]) => element.id === subCategoryId
+        )
+      ).to.have.length(1);
+      onExportElement.mockRestore();
+    });
+
+    it("should throw DependencyMappingMissing when a changed element requires a changed category that shouldExportElement rejects", async () => {
+      const modelId = await pushSource("insert model", (txn) =>
+        PhysicalModel.insert(txn, IModel.rootSubjectId, "PhysicalModel")
+      );
+      await transformRejecting([]);
+      const { categoryId, elementId } = await pushSource(
+        "insert category and physical object",
+        (txn) => {
+          const category = SpatialCategory.insert(
+            txn,
+            IModel.dictionaryId,
+            "RejectedCategory",
+            new SubCategoryAppearance()
+          );
+          return {
+            categoryId: category,
+            elementId: txn.insertElement({
+              classFullName: PhysicalObject.classFullName,
+              model: modelId,
+              category,
+              code: Code.createEmpty(),
+            } as GeometricElementProps),
+          };
+        }
+      );
+
+      await expectTransformerError(
+        transformRejecting([categoryId], processChanges),
+        IModelTransformerError.DependencyMappingMissing,
+        `Element ${elementId} requires element ${categoryId}, which was not exported because the export filter rejects it or one of its ancestors. Accept element ${categoryId} and its ancestors, or reject element ${elementId}.`
+      );
+    });
+
+    it("should throw DependencyMappingMissing when a full transform accepts an element whose category shouldExportElement rejects", async () => {
+      const { categoryId, elementId } = await pushSource(
+        "insert model, category, and physical object",
+        (txn) => {
+          const model = PhysicalModel.insert(
+            txn,
+            IModel.rootSubjectId,
+            "PhysicalModel"
+          );
+          const category = SpatialCategory.insert(
+            txn,
+            IModel.dictionaryId,
+            "RejectedCategory",
+            new SubCategoryAppearance()
+          );
+          return {
+            categoryId: category,
+            elementId: txn.insertElement({
+              classFullName: PhysicalObject.classFullName,
+              model,
+              category,
+              code: Code.createEmpty(),
+            } as GeometricElementProps),
+          };
+        }
+      );
+
+      // Without the check, native cloning inserts a copy of the rejected category.
+      await expectTransformerError(
+        transformRejecting([categoryId]),
+        IModelTransformerError.DependencyMappingMissing,
+        `Element ${elementId} requires element ${categoryId}, which was not exported because the export filter rejects it or one of its ancestors. Accept element ${categoryId} and its ancestors, or reject element ${elementId}.`
+      );
+    });
+
+    it("should throw DependencyMappingMissing when a changed element requires a changed category whose unchanged parent shouldExportElement rejects", async () => {
+      const { modelId, parentCategoryId } = await pushSource(
+        "insert model and parent category",
+        (txn) => ({
+          modelId: PhysicalModel.insert(
+            txn,
+            IModel.rootSubjectId,
+            "PhysicalModel"
+          ),
+          parentCategoryId: SpatialCategory.insert(
+            txn,
+            IModel.dictionaryId,
+            "RejectedParentCategory",
+            new SubCategoryAppearance()
+          ),
+        })
+      );
+      await transformRejecting([parentCategoryId]);
+      const categoryId = await pushSource(
+        "insert child category and physical object",
+        (txn) => {
+          const category = txn.insertElement({
+            classFullName: SpatialCategory.classFullName,
+            model: IModel.dictionaryId,
+            code: SpatialCategory.createCode(
+              sourceDb,
+              IModel.dictionaryId,
+              "ChildCategory"
+            ),
+            parent: new ElementOwnsChildElements(parentCategoryId),
+          });
+          txn.insertElement({
+            classFullName: PhysicalObject.classFullName,
+            model: modelId,
+            category,
+            code: Code.createEmpty(),
+          } as GeometricElementProps);
+          return category;
+        }
+      );
+
+      // The element is exported before its category's rejected parent is filtered, so the error is about the category.
+      await expectTransformerError(
+        transformRejecting([parentCategoryId], processChanges),
+        IModelTransformerError.DependencyMappingMissing,
+        `Element ${categoryId} requires element ${parentCategoryId}, which the export filter rejects. Accept element ${parentCategoryId}, or reject element ${categoryId} and every element that requires it.`
+      );
+    });
+
+    it("should throw DependencyMappingMissing when a changed element requires an unchanged category that shouldExportElement rejects", async () => {
+      const { modelId, categoryId } = await pushSource(
+        "insert model and category",
+        (txn) => ({
+          modelId: PhysicalModel.insert(
+            txn,
+            IModel.rootSubjectId,
+            "PhysicalModel"
+          ),
+          categoryId: SpatialCategory.insert(
+            txn,
+            IModel.dictionaryId,
+            "RejectedCategory",
+            new SubCategoryAppearance()
+          ),
+        })
+      );
+      await transformRejecting([categoryId]);
+      const elementId = await pushSource("insert physical object", (txn) =>
+        txn.insertElement({
+          classFullName: PhysicalObject.classFullName,
+          model: modelId,
+          category: categoryId,
+          code: Code.createEmpty(),
+        } as GeometricElementProps)
+      );
+
+      await expectTransformerError(
+        transformRejecting([categoryId], processChanges),
+        IModelTransformerError.DependencyMappingMissing,
+        `Element ${elementId} requires element ${categoryId}, which the export filter rejects. Accept element ${categoryId}, or reject element ${elementId} and every element that requires it.`
+      );
     });
 
     it("should still export updated aspects when the owning element is unchanged during processChanges", async () => {
@@ -7226,6 +7959,111 @@ describe("IModelTransformerHub", () => {
       ).to.equal("updated-value");
     });
 
+    it("reads unwritten owners' aspects from the owner batch during processChanges", async () => {
+      const testSchemaPath =
+        IModelTransformerTestUtils.getPathToSchemaWithUniqueAspect();
+      await sourceDb.importSchemas([testSchemaPath]);
+      await targetDb.importSchemas([testSchemaPath]);
+      await sourceDb.pushChanges({
+        description: "Import test schema",
+        retainLocks: true,
+      });
+      await targetDb.pushChanges({
+        description: "Import test schema",
+        retainLocks: true,
+      });
+
+      const [labelChanged, aspectChanged] = withEditTxn(
+        sourceDb,
+        "create elements with unique aspects",
+        (txn) => {
+          const model = PhysicalModel.insert(
+            txn,
+            IModel.rootSubjectId,
+            "BatchReadModel"
+          );
+          const category = SpatialCategory.insert(
+            txn,
+            IModel.dictionaryId,
+            "BatchReadCategory",
+            {}
+          );
+          return ["LabelChanged", "AspectChanged"].map((userLabel) => {
+            const id = txn.insertElement({
+              classFullName: PhysicalObject.classFullName,
+              model,
+              category,
+              code: Code.createEmpty(),
+              userLabel,
+            } as GeometricElementProps);
+            txn.insertAspect({
+              classFullName: "TestSchema1:MyUniqueAspect",
+              element: { id },
+              myProp1: "original-value",
+            } as any);
+            return id;
+          });
+        }
+      );
+      await sourceDb.pushChanges({
+        description: "Elements with unique aspects",
+        retainLocks: true,
+      });
+
+      const firstEditTxn = createStartedEditTxn(targetDb);
+      let transformer = new IModelTransformer({
+        source: sourceDb,
+        target: firstEditTxn,
+      });
+      await transformer.process();
+      transformer.dispose();
+      firstEditTxn.end();
+      await targetDb.pushChanges({
+        description: "Initial transformation",
+        retainLocks: true,
+      });
+
+      // One owner changes only its element, so its aspect is reused without a
+      // write; the other changes only its aspect.
+      withEditTxn(sourceDb, "change one element and one aspect", (txn) => {
+        txn.updateElement({
+          ...sourceDb.elements.getElementProps(labelChanged),
+          userLabel: "LabelChanged2",
+        });
+        const [aspect] = sourceDb.elements.getAspects(
+          aspectChanged,
+          "TestSchema1:MyUniqueAspect"
+        );
+        txn.updateAspect({
+          ...aspect.toJSON(),
+          myProp1: "updated-value",
+        } as any);
+      });
+      await sourceDb.pushChanges({
+        description: "Change one element and one aspect",
+        retainLocks: true,
+      });
+
+      const getAspects = vi.spyOn(targetDb.elements, "getAspects");
+      const secondEditTxn = createStartedEditTxn(targetDb);
+      const importer = new CountingIModelImporter(secondEditTxn);
+      transformer = new IModelTransformer(
+        { source: sourceDb, target: importer },
+        { argsForProcessChanges: {} }
+      );
+      await transformer.process();
+      const targetLabelChanged =
+        transformer.context.findTargetElementId(labelChanged);
+      transformer.dispose();
+      secondEditTxn.end();
+      const ownersRead = new Set(getAspects.mock.calls.map(([id]) => id));
+      getAspects.mockRestore();
+
+      expect(importer.numElementAspectsUpdated).to.equal(1);
+      expect(importer.numElementAspectsInserted).to.equal(0);
+      expect(ownersRead).not.to.include(targetLabelChanged);
+    });
+
     it("should process changes successfully when element is deleted after existing elements were expanded into overflow table", async () => {
       // Import initial schema with property count that does not require overflow table
       const initialSchema = generateSchema(1, "SourceProperty", 5);
@@ -7233,6 +8071,18 @@ describe("IModelTransformerHub", () => {
       const elementId = createPhysicalElement(
         sourceDb,
         "DynamicTestSchema:DynamicPhysicalElement"
+      );
+      const aspectId = withEditTxn(
+        sourceDb,
+        "insert aspect excluded from element provenance lookup",
+        (txn) =>
+          txn.insertAspect({
+            classFullName: ExternalSourceAspect.classFullName,
+            element: new ElementOwnsExternalSourceAspects(elementId),
+            scope: { id: IModel.rootSubjectId },
+            kind: "Document",
+            identifier: "deleted-aspect",
+          } as ExternalSourceAspectProps)
       );
       await sourceDb.pushChanges({
         description: "Initial schema and element creation",
@@ -7285,15 +8135,28 @@ describe("IModelTransformerHub", () => {
       );
       await transformer.processSchemas();
       const openFileSpy = vi.spyOn(ChangesetReader, "openFile");
+      const downloads = recordChangesetDownloads();
+      const processedDeletionIds: Id64String[] = [];
+      const processDeletedElement =
+        transformer["processDeletedElement"].bind(transformer);
+      transformer["processDeletedElement"] = async (...args) => {
+        processedDeletionIds.push(args[0]);
+        return processDeletedElement(...args);
+      };
+      const findTargetElementIdSpy = vi.spyOn(
+        transformer.context,
+        "findTargetElementId"
+      );
       try {
         await transformer.process();
+        downloads.restore();
         secondTransformEditTxn.end();
         await targetDb.pushChanges({
           description: "Transformation 2: Process Changes with deletion",
           retainLocks: true,
         });
 
-        const selectedChangesetPaths = transformer["_csFileProps"]!.map(
+        const selectedChangesetPaths = downloads.files.map(
           (csFile) => csFile.pathname
         );
         expect(openFileSpy).toHaveBeenCalledTimes(
@@ -7305,9 +8168,15 @@ describe("IModelTransformerHub", () => {
         expect(
           openFileSpy.mock.calls.map(([args]) => args.propFilter)
         ).to.deep.equal(
-          selectedChangesetPaths.map(() => PropertyFilter.BisCoreElement)
+          selectedChangesetPaths.map(
+            () => PropertyFilter.InstanceKeyAndIdentifiers
+          )
         );
+        expect(findTargetElementIdSpy).toHaveBeenCalledWith(elementId);
+        expect(processedDeletionIds).toContain(elementId);
+        expect(processedDeletionIds).not.toContain(aspectId);
       } finally {
+        downloads.restore();
         openFileSpy.mockRestore();
       }
 
@@ -7320,6 +8189,200 @@ describe("IModelTransformerHub", () => {
         targetElement2,
         "Element should be deleted in target iModel"
       ).to.equal(Id64.invalid);
+    });
+
+    it("honors a guidless deletion remap and ignores a missing mapping", async () => {
+      const sourceSubjectId = withEditTxn(
+        sourceDb,
+        "insert guidless source subject",
+        (txn) => {
+          const subject = Subject.create(
+            sourceDb,
+            IModel.rootSubjectId,
+            "Context mapped source"
+          );
+          subject.federationGuid = Guid.empty;
+          return subject.insert(txn);
+        }
+      );
+      await sourceDb.pushChanges({
+        description: "Insert guidless source subject",
+        retainLocks: true,
+      });
+
+      const initialEditTxn = createStartedEditTxn(targetDb);
+      const transformer = new IModelTransformer({
+        source: sourceDb,
+        target: initialEditTxn,
+      });
+      await transformer.process();
+      const provenanceTargetId =
+        transformer.context.findTargetElementId(sourceSubjectId);
+      transformer.dispose();
+      initialEditTxn.end();
+      await targetDb.pushChanges({
+        description: "Initial guidless subject transformation",
+        retainLocks: true,
+      });
+
+      const customTargetId = withEditTxn(
+        targetDb,
+        "insert custom deletion target",
+        (txn) =>
+          Subject.insert(txn, IModel.rootSubjectId, "Custom deletion target")
+      );
+      await targetDb.pushChanges({
+        description: "Insert custom deletion target",
+        retainLocks: true,
+      });
+
+      const unmappedSourceId = withEditTxn(
+        sourceDb,
+        "insert never-synchronized guidless subject",
+        (txn) => {
+          const subject = Subject.create(
+            sourceDb,
+            IModel.rootSubjectId,
+            "Never synchronized"
+          );
+          subject.federationGuid = Guid.empty;
+          return subject.insert(txn);
+        }
+      );
+      await sourceDb.pushChanges({
+        description: "Insert never-synchronized guidless subject",
+        retainLocks: true,
+      });
+
+      withEditTxn(sourceDb, "delete guidless source subjects", (txn) => {
+        txn.deleteElement(sourceSubjectId);
+        txn.deleteElement(unmappedSourceId);
+      });
+      await sourceDb.pushChanges({
+        description: "Delete guidless source subjects",
+        retainLocks: true,
+      });
+
+      class CustomDeletionRemapTransformer extends IModelTransformer {
+        public override async addCustomChanges(): Promise<void> {
+          expect(this.context.findTargetElementId(sourceSubjectId)).to.equal(
+            provenanceTargetId
+          );
+          this.context.remapElement(sourceSubjectId, customTargetId);
+        }
+      }
+
+      const changesEditTxn = createStartedEditTxn(targetDb);
+      const changesTransformer = new CustomDeletionRemapTransformer(
+        { source: sourceDb, target: changesEditTxn },
+        { argsForProcessChanges: {} }
+      );
+      const addCustomChangesSpy = vi.spyOn(
+        changesTransformer,
+        "addCustomChanges"
+      );
+      await changesTransformer.process();
+      expect(
+        changesTransformer.context.findTargetElementId(unmappedSourceId)
+      ).to.equal(Id64.invalid);
+      changesTransformer.dispose();
+      changesEditTxn.end();
+
+      expect(addCustomChangesSpy).toHaveBeenCalledOnce();
+      expect(targetDb.elements.tryGetElement(customTargetId)).toBeUndefined();
+      expect(targetDb.elements.tryGetElement(provenanceTargetId)).toBeDefined();
+    });
+
+    it("preserves a remapped guidless target when its source is recreated across changesets", async () => {
+      const sourceSubjectId = withEditTxn(
+        sourceDb,
+        "insert original guidless subject",
+        (txn) => {
+          const subject = Subject.create(
+            sourceDb,
+            IModel.rootSubjectId,
+            "Guidless recreation"
+          );
+          subject.federationGuid = Guid.empty;
+          return subject.insert(txn);
+        }
+      );
+      await sourceDb.pushChanges({
+        description: "Insert original guidless subject",
+        retainLocks: true,
+      });
+
+      const initialEditTxn = createStartedEditTxn(targetDb);
+      let transformer = new IModelTransformer({
+        source: sourceDb,
+        target: initialEditTxn,
+      });
+      await transformer.process();
+      const targetSubjectId =
+        transformer.context.findTargetElementId(sourceSubjectId);
+      transformer.dispose();
+      initialEditTxn.end();
+      await targetDb.pushChanges({
+        description: "Initial guidless subject transformation",
+        retainLocks: true,
+      });
+
+      withEditTxn(sourceDb, "delete original guidless subject", (txn) => {
+        txn.deleteElement(sourceSubjectId);
+      });
+      await sourceDb.pushChanges({
+        description: "Delete original guidless subject",
+        retainLocks: true,
+      });
+      const startChangeset = sourceDb.changeset;
+
+      const recreatedSourceSubjectId = withEditTxn(
+        sourceDb,
+        "recreate guidless subject",
+        (txn) => {
+          const subject = Subject.create(
+            sourceDb,
+            IModel.rootSubjectId,
+            "Guidless recreation"
+          );
+          subject.federationGuid = Guid.empty;
+          subject.userLabel = "Recreated guidless subject";
+          return subject.insert(txn);
+        }
+      );
+      await sourceDb.pushChanges({
+        description: "Recreate guidless subject",
+        retainLocks: true,
+      });
+
+      class GuidlessRecreationTransformer extends IModelTransformer {
+        public override async addCustomChanges(): Promise<void> {
+          expect(this.context.findTargetElementId(sourceSubjectId)).to.equal(
+            targetSubjectId
+          );
+          this.context.remapElement(recreatedSourceSubjectId, targetSubjectId);
+        }
+      }
+
+      const changesEditTxn = createStartedEditTxn(targetDb);
+      transformer = new GuidlessRecreationTransformer(
+        { source: sourceDb, target: changesEditTxn },
+        { argsForProcessChanges: { startChangeset } }
+      );
+      await transformer.process();
+      transformer.dispose();
+      changesEditTxn.end();
+
+      expect(
+        targetDb.elements.getElement<Subject>(targetSubjectId).userLabel
+      ).to.equal("Recreated guidless subject");
+      expect(
+        count(
+          targetDb,
+          Subject.classFullName,
+          `Parent.Id = ${IModel.rootSubjectId}`
+        )
+      ).to.equal(1);
     });
 
     it("should leave model contents correct when model partition was recreated with different federation guid and the same code value", async () => {
@@ -7539,6 +8602,423 @@ describe("IModelTransformerHub", () => {
       ).to.be.equal(Id64.invalid);
     });
 
+    for (const forceExternalSourceAspectProvenance of [true, false]) {
+      for (const withFederationGuids of [true, false]) {
+        for (const sourceChange of [
+          "replaced in one changeset",
+          "replaced across changesets",
+          "replaced by a different relationship class",
+          "deleted",
+        ] as const) {
+          const replacedByOtherClass =
+            sourceChange === "replaced by a different relationship class";
+          // without federation guids, deletes match the target relationship by provenance id rather than by endpoints
+          if (replacedByOtherClass && !withFederationGuids) continue;
+          it(`should sync a source relationship that was ${sourceChange} (forceExternalSourceAspectProvenance=${forceExternalSourceAspectProvenance}, federationGuids=${withFederationGuids})`, async () => {
+            const otherRelClassFullName =
+              "TestOtherRelationships:OtherRefersToElements";
+            if (replacedByOtherClass) {
+              // a sibling of ElementGroupsMembers, so looking up ElementGroupsMembers by endpoints never finds it
+              const otherRelSchema = `<?xml version="1.0" encoding="UTF-8"?>
+                <ECSchema schemaName="TestOtherRelationships" alias="tor" version="01.00.00" xmlns="http://www.bentley.com/schemas/Bentley.ECXML.3.2">
+                  <ECSchemaReference name="BisCore" version="01.00.00" alias="bis"/>
+                  <ECRelationshipClass typeName="OtherRefersToElements" strength="referencing" modifier="None">
+                    <BaseClass>bis:ElementRefersToElements</BaseClass>
+                    <Source multiplicity="(0..*)" roleLabel="refers to" polymorphic="true">
+                      <Class class="bis:Element"/>
+                    </Source>
+                    <Target multiplicity="(0..*)" roleLabel="is referenced by" polymorphic="true">
+                      <Class class="bis:Element"/>
+                    </Target>
+                  </ECRelationshipClass>
+                </ECSchema>`;
+              for (const db of [sourceDb, targetDb]) {
+                await db.importSchemaStrings([otherRelSchema]);
+                await db.pushChanges({
+                  description: "import other relationship schema",
+                  retainLocks: true,
+                });
+              }
+            }
+            const [groupId, memberId] = withEditTxn(
+              sourceDb,
+              "insert elements",
+              (txn) => {
+                const modelId = PhysicalModel.insert(
+                  txn,
+                  IModel.rootSubjectId,
+                  "M"
+                );
+                const categoryId = SpatialCategory.insert(
+                  txn,
+                  IModel.dictionaryId,
+                  "C",
+                  {}
+                );
+                return ["Group", "Member"].map((label) =>
+                  txn.insertElement({
+                    classFullName: PhysicalObject.classFullName,
+                    model: modelId,
+                    category: categoryId,
+                    code: Code.createEmpty(),
+                    userLabel: label,
+                    ...(withFederationGuids
+                      ? {}
+                      : { federationGuid: Guid.empty }),
+                  } as GeometricElementProps)
+                );
+              }
+            );
+            const insertMember = (memberPriority: number) =>
+              withEditTxn(sourceDb, "insert relationship", (txn) =>
+                txn.insertRelationship(
+                  ElementGroupsMembers.create(
+                    sourceDb,
+                    groupId,
+                    memberId,
+                    memberPriority
+                  ).toJSON()
+                )
+              );
+            const deleteMember = (relId: Id64String) =>
+              withEditTxn(sourceDb, "delete relationship", (txn) =>
+                txn.deleteRelationship(
+                  sourceDb.relationships
+                    .getInstance(ElementGroupsMembers.classFullName, relId)
+                    .toJSON()
+                )
+              );
+            const transform = async (
+              options: IModelTransformOptions,
+              description: string
+            ) => {
+              const editTxn = createStartedEditTxn(targetDb);
+              const transformer = new IModelTransformer(
+                { source: sourceDb, target: editTxn },
+                { forceExternalSourceAspectProvenance, ...options }
+              );
+              await transformer.process();
+              transformer.dispose();
+              editTxn.end();
+              await targetDb.pushChanges({ description, retainLocks: true });
+            };
+            const targetMembers = () => [
+              ...targetDb.queryEntityIds({
+                from: ElementGroupsMembers.classFullName,
+              }),
+            ];
+            const usesRelationshipAspects =
+              forceExternalSourceAspectProvenance || !withFederationGuids;
+            const targetRelationshipAspects = () =>
+              targetDb.elements
+                .getAspects(
+                  IModelTestUtils.queryByUserLabel(targetDb, "Group"),
+                  ExternalSourceAspect.classFullName
+                )
+                .filter(
+                  (aspect) =>
+                    (aspect as ExternalSourceAspect).kind ===
+                    ExternalSourceAspect.Kind.Relationship
+                );
+
+            const originalRelId = insertMember(0);
+            await sourceDb.pushChanges({
+              description: "initial source data",
+              retainLocks: true,
+            });
+            await transform({}, "initial transform");
+            const [originalTargetRelId] = targetMembers();
+            assert(originalTargetRelId !== undefined);
+
+            deleteMember(originalRelId);
+            if (replacedByOtherClass) {
+              withEditTxn(sourceDb, "insert other relationship", (txn) =>
+                txn.insertRelationship({
+                  classFullName: otherRelClassFullName,
+                  sourceId: groupId,
+                  targetId: memberId,
+                })
+              );
+              await sourceDb.pushChanges({
+                description: `relationship ${sourceChange}`,
+                retainLocks: true,
+              });
+              await transform({ argsForProcessChanges: {} }, "process changes");
+
+              expect(
+                targetMembers(),
+                "the deleted relationship has a different class than the inserted one, so it should still be deleted"
+              ).to.be.empty;
+              expect([
+                ...targetDb.queryEntityIds({ from: otherRelClassFullName }),
+              ]).to.have.lengthOf(1);
+              expect(
+                targetRelationshipAspects(),
+                "only the inserted relationship should have provenance"
+              ).to.have.lengthOf(usesRelationshipAspects ? 1 : 0);
+              return;
+            }
+            if (sourceChange === "replaced across changesets")
+              await sourceDb.pushChanges({
+                description: "delete relationship",
+                retainLocks: true,
+              });
+            const replacementRelId =
+              sourceChange === "deleted" ? undefined : insertMember(1);
+            await sourceDb.pushChanges({
+              description: `relationship ${sourceChange}`,
+              retainLocks: true,
+            });
+            await transform({ argsForProcessChanges: {} }, "process changes");
+
+            if (replacementRelId === undefined) {
+              expect(targetMembers()).to.be.empty;
+              expect(targetRelationshipAspects()).to.be.empty;
+              return;
+            }
+            expect(
+              targetMembers(),
+              "the relationship still exists in the source, so it should exist in the target"
+            ).to.deep.equal([originalTargetRelId]);
+            expect(
+              targetDb.relationships.getInstance<ElementGroupsMembers>(
+                ElementGroupsMembers.classFullName,
+                originalTargetRelId
+              ).memberPriority
+            ).to.equal(1);
+            expect(
+              targetRelationshipAspects(),
+              "the deleted relationship's provenance should be removed, leaving only the replacement's"
+            ).to.have.lengthOf(usesRelationshipAspects ? 1 : 0);
+
+            // the replacement relationship's provenance must still let a later delete reach the target
+            deleteMember(replacementRelId);
+            await sourceDb.pushChanges({
+              description: "delete replacement relationship",
+              retainLocks: true,
+            });
+            await transform(
+              { argsForProcessChanges: {} },
+              "process replacement delete"
+            );
+            expect(targetMembers()).to.be.empty;
+            expect(targetRelationshipAspects()).to.be.empty;
+          });
+        }
+      }
+    }
+
+    describe("batched relationship deletes", () => {
+      afterEach(() => vi.restoreAllMocks());
+
+      const otherRelClassFullName = "TestBatchedDeletes:OtherRefersToElements";
+      const otherRelSchema = `<?xml version="1.0" encoding="UTF-8"?>
+        <ECSchema schemaName="TestBatchedDeletes" alias="tbd" version="01.00.00" xmlns="http://www.bentley.com/schemas/Bentley.ECXML.3.2">
+          <ECSchemaReference name="BisCore" version="01.00.00" alias="bis"/>
+          <ECRelationshipClass typeName="OtherRefersToElements" strength="referencing" modifier="None">
+            <BaseClass>bis:ElementRefersToElements</BaseClass>
+            <Source multiplicity="(0..*)" roleLabel="refers to" polymorphic="true">
+              <Class class="bis:Element"/>
+            </Source>
+            <Target multiplicity="(0..*)" roleLabel="is referenced by" polymorphic="true">
+              <Class class="bis:Element"/>
+            </Target>
+          </ECRelationshipClass>
+        </ECSchema>`;
+
+      const targetRelationshipCount = () =>
+        [
+          ...targetDb.queryEntityIds({
+            from: ElementGroupsMembers.classFullName,
+          }),
+          ...targetDb.queryEntityIds({ from: otherRelClassFullName }),
+        ].length;
+      const targetRelationshipAspects = () =>
+        targetDb.elements
+          .getAspects(
+            IModelTestUtils.queryByUserLabel(targetDb, "Group"),
+            ExternalSourceAspect.classFullName
+          )
+          .filter(
+            (aspect) =>
+              (aspect as ExternalSourceAspect).kind ===
+              ExternalSourceAspect.Kind.Relationship
+          );
+
+      /** Transforms three relationships of two classes into the target, then deletes all of them in one source changeset. */
+      const transformThenDeleteRelationships = async (
+        withFederationGuids: boolean,
+        forceExternalSourceAspectProvenance: boolean
+      ) => {
+        for (const db of [sourceDb, targetDb]) {
+          await db.importSchemaStrings([otherRelSchema]);
+          await db.pushChanges({
+            description: "import relationship schema",
+            retainLocks: true,
+          });
+        }
+        const relationships = withEditTxn(
+          sourceDb,
+          "insert elements and relationships",
+          (txn) => {
+            const modelId = PhysicalModel.insert(
+              txn,
+              IModel.rootSubjectId,
+              "M"
+            );
+            const categoryId = SpatialCategory.insert(
+              txn,
+              IModel.dictionaryId,
+              "C",
+              {}
+            );
+            const [groupId, member1Id, member2Id] = [
+              "Group",
+              "Member1",
+              "Member2",
+            ].map((label) =>
+              txn.insertElement({
+                classFullName: PhysicalObject.classFullName,
+                model: modelId,
+                category: categoryId,
+                code: Code.createEmpty(),
+                userLabel: label,
+                ...(withFederationGuids ? {} : { federationGuid: Guid.empty }),
+              } as GeometricElementProps)
+            );
+            const relationshipProps: RelationshipProps[] = [
+              ElementGroupsMembers.create(
+                sourceDb,
+                groupId,
+                member1Id,
+                0
+              ).toJSON(),
+              ElementGroupsMembers.create(
+                sourceDb,
+                groupId,
+                member2Id,
+                0
+              ).toJSON(),
+              {
+                classFullName: otherRelClassFullName,
+                sourceId: groupId,
+                targetId: member1Id,
+              },
+            ];
+            return relationshipProps.map((props) => ({
+              classFullName: props.classFullName,
+              id: txn.insertRelationship(props),
+            }));
+          }
+        );
+        await sourceDb.pushChanges({
+          description: "initial source data",
+          retainLocks: true,
+        });
+        const editTxn = createStartedEditTxn(targetDb);
+        const transformer = new IModelTransformer(
+          { source: sourceDb, target: editTxn },
+          { forceExternalSourceAspectProvenance }
+        );
+        await transformer.process();
+        transformer.dispose();
+        editTxn.end();
+        await targetDb.pushChanges({
+          description: "initial transform",
+          retainLocks: true,
+        });
+
+        withEditTxn(sourceDb, "delete relationships", (txn) => {
+          for (const { classFullName, id } of relationships)
+            txn.deleteRelationship(
+              sourceDb.relationships.getInstance(classFullName, id).toJSON()
+            );
+        });
+        await sourceDb.pushChanges({
+          description: "delete relationships",
+          retainLocks: true,
+        });
+      };
+
+      for (const withFederationGuids of [true, false]) {
+        for (const forceExternalSourceAspectProvenance of [true, false]) {
+          // without federation guids, relationships always get aspect provenance, so forcing it changes nothing
+          if (!withFederationGuids && forceExternalSourceAspectProvenance)
+            continue;
+          it(`deletes relationships of several classes from one changeset with one bulk delete (federationGuids=${withFederationGuids}, forceExternalSourceAspectProvenance=${forceExternalSourceAspectProvenance})`, async () => {
+            await transformThenDeleteRelationships(
+              withFederationGuids,
+              forceExternalSourceAspectProvenance
+            );
+            const usesRelationshipAspects =
+              forceExternalSourceAspectProvenance || !withFederationGuids;
+            expect(targetRelationshipCount()).to.equal(3);
+            expect(targetRelationshipAspects()).to.have.lengthOf(
+              usesRelationshipAspects ? 3 : 0
+            );
+
+            const editTxn = createStartedEditTxn(targetDb);
+            const transformer = new IModelTransformer(
+              { source: sourceDb, target: editTxn },
+              { forceExternalSourceAspectProvenance, argsForProcessChanges: {} }
+            );
+            const bulkDelete = vi.spyOn(
+              transformer.importer,
+              "deleteRelationships"
+            );
+            const endpointLookup = vi.spyOn(
+              targetDb.relationships,
+              "queryInstancesProps"
+            );
+            await transformer.process();
+            transformer.dispose();
+            editTxn.end();
+
+            expect(bulkDelete).toHaveBeenCalledTimes(1);
+            expect(bulkDelete.mock.calls[0][0]).to.have.lengthOf(3);
+            // With federation guids, target relationships are found by endpoints with one batched lookup per class.
+            // Without them, they are found through their provenance, which needs no lookup.
+            expect(
+              endpointLookup.mock.calls.map(([classFullName]) => classFullName)
+            ).to.have.members(
+              withFederationGuids
+                ? [ElementGroupsMembers.classFullName, otherRelClassFullName]
+                : []
+            );
+            expect(targetRelationshipCount()).to.equal(0);
+            expect(targetRelationshipAspects()).to.be.empty;
+          });
+        }
+      }
+
+      it("keeps relationship provenance when the bulk relationship delete fails", async () => {
+        await transformThenDeleteRelationships(true, true);
+        expect(targetRelationshipAspects()).to.have.lengthOf(3);
+
+        const editTxn = createStartedEditTxn(targetDb);
+        const transformer = new IModelTransformer(
+          { source: sourceDb, target: editTxn },
+          {
+            forceExternalSourceAspectProvenance: true,
+            argsForProcessChanges: {},
+          }
+        );
+        const failure = new Error("bulk delete failed");
+        vi.spyOn(transformer.importer, "deleteRelationships").mockRejectedValue(
+          failure
+        );
+        try {
+          await expect(transformer.process()).rejects.toBe(failure);
+          // provenance cleanup runs only after the bulk delete succeeds
+          expect(targetRelationshipCount()).to.equal(3);
+          expect(targetRelationshipAspects()).to.have.lengthOf(3);
+        } finally {
+          transformer.dispose();
+          editTxn.end("abandon");
+        }
+      });
+    });
+
     function generateSchema(
       schemaVersion: number,
       propertySuffix: string,
@@ -7590,6 +9070,7 @@ describe("IModelTransformerHub", () => {
             sourcePhysicalModelId,
             "TestClassElement"
           ),
+          federationGuid: Guid.empty,
           userLabel: "TestClassElement",
           SourceProperty1: "value1",
         } as GeometricElementProps);
@@ -7615,7 +9096,6 @@ describe("IModelTransformerHub", () => {
 
   async function closeAndDeleteBriefcase(iModel: BriefcaseDb) {
     await HubWrappers.closeAndDeleteBriefcaseDb(accessToken, iModel);
-    // eslint-disable-next-line @itwin/no-internal
     await transformerTestHub.deleteIModel({
       iTwinId,
       iModelId: iModel.iModelId,

@@ -14,13 +14,16 @@ import {
   QueryBinder,
 } from "@itwin/core-common";
 import {
-  IModelHost,
   PhysicalModel,
   PhysicalObject,
   SnapshotDb,
   SpatialCategory,
   withEditTxn,
 } from "@itwin/core-backend";
+import {
+  shutdownQuickIModelHost,
+  startQuickIModelHost,
+} from "../../src/framework/QuickIModelHost.js";
 import { IModelTransformer } from "@itwin/imodel-transformer";
 import { BenchmarkReporter } from "../../src/reporting/BenchmarkReporter.js";
 import { BenchmarkScenarioDefinition } from "../../src/framework/BenchmarkScenario.js";
@@ -35,6 +38,7 @@ import {
   balancedIncrementalRecipe,
 } from "../../src/fixtures/recipes/balancedIncremental.js";
 import { configureFixture } from "../../src/fixtures/FixtureRecipe.js";
+import { deletionHeavyIncrementalRecipe } from "../../src/fixtures/recipes/deletionHeavyIncremental.js";
 import { materializeLiveHubFixture } from "../../src/fixtures/providers/liveHubProvider.js";
 import {
   createStartedEditTxn,
@@ -95,11 +99,11 @@ describe("LocalHubFixture reconstruction", () => {
     outputDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "quick-perf-reconstruct-")
     );
-    await IModelHost.startup({ hubAccess: quickTestHub });
+    await startQuickIModelHost();
   });
 
   afterAll(async () => {
-    await IModelHost.shutdown();
+    await shutdownQuickIModelHost();
     fs.rmSync(outputDir, { recursive: true, force: true });
   });
 
@@ -314,11 +318,74 @@ describe("BenchmarkRunner scenario injection", () => {
   });
   const { descriptor: testDescriptor } = testFixture;
 
+  it("validates a profile run without recording a benchmark sample", async () => {
+    const outputDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "quick-perf-profile-runner-")
+    );
+    try {
+      const semanticDigest = await new BenchmarkRunner(
+        testFixture,
+        outputDir,
+        incrementalSynchronizationScenario
+      ).runProfile(async (measure) => measure());
+      expect(semanticDigest).to.be.a("string").and.not.empty;
+      expect(fs.existsSync(path.join(outputDir, "samples.jsonl"))).to.be.false;
+      expect(
+        fs.readdirSync(outputDir).filter((entry) => entry.startsWith("sample-"))
+      ).to.be.empty;
+    } finally {
+      fs.rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs the deletion-heavy fixture end to end", async () => {
+    const outputDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "quick-perf-deletion-heavy-")
+    );
+    const fixture = configureFixture(deletionHeavyIncrementalRecipe, {
+      id: "deletion-heavy-integration-test",
+      version: 1,
+      label: "deletion-heavy integration test",
+      scenarioClaims: ["incremental synchronization", "element deletion"],
+      topology: "source-and-empty-target",
+      seed: 662,
+      parameters: { scale: 25 },
+    });
+    try {
+      const samples = await new BenchmarkRunner(
+        fixture,
+        outputDir,
+        incrementalSynchronizationScenario
+      ).run(1);
+      expect(samples).to.have.length(2);
+      expect(
+        samples.map((sample) => sample.operations.elements.deletes)
+      ).to.deep.equal([25, 25]);
+      expect(
+        new Set(samples.map((sample) => sample.semanticDigest)).size
+      ).to.equal(1);
+      expect(
+        samples.every(
+          (sample) => sample.fixtureRecipeHash === fixture.descriptor.recipeHash
+        )
+      ).to.be.true;
+    } finally {
+      fs.rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
   it("uses the injected factory, propagates its identity, and cleans every sample", async () => {
     const outputDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "quick-perf-injected-")
     );
-    const calls = { abort: 0, factory: 0, finish: 0, measure: 0 };
+    const calls = {
+      abort: 0,
+      factory: 0,
+      finish: 0,
+      measure: 0,
+      metrics: 0,
+      prepare: 0,
+    };
     const scenario: BenchmarkScenarioDefinition = {
       id: "injected-scenario",
       defaultFixtureId: balancedIncrementalDescriptor.id,
@@ -331,6 +398,9 @@ describe("BenchmarkRunner scenario injection", () => {
             calls.abort++;
             delegate.abort();
           },
+          async prepare() {
+            calls.prepare++;
+          },
           async finish() {
             calls.finish++;
             return delegate.finish();
@@ -338,6 +408,10 @@ describe("BenchmarkRunner scenario injection", () => {
           async measure() {
             calls.measure++;
             await delegate.measure();
+          },
+          getMetrics() {
+            calls.metrics++;
+            return { insertedAspects: 0 };
           },
         };
       },
@@ -353,6 +427,8 @@ describe("BenchmarkRunner scenario injection", () => {
         factory: 2,
         finish: 2,
         measure: 2,
+        metrics: 2,
+        prepare: 2,
       });
       expect(samples.map((sample) => sample.scenarioId)).to.deep.equal([
         scenario.id,
@@ -374,7 +450,11 @@ describe("BenchmarkRunner scenario injection", () => {
               fixtureRecipeHash: string;
               fixtureVersion: number;
               reportSchemaVersion: number;
+              sample: number;
               scenarioId: string;
+              scenarioMetrics?: Readonly<
+                Record<string, number | string | boolean>
+              >;
             }
         );
       expect(jsonLines.map((sample) => sample.scenarioId)).to.deep.equal([
@@ -386,6 +466,13 @@ describe("BenchmarkRunner scenario injection", () => {
         fixtureVersion: testDescriptor.version,
         reportSchemaVersion: 1,
       });
+      expect(jsonLines[0].scenarioMetrics).to.deep.equal({
+        insertedAspects: 0,
+      });
+      expect(samples.map((sample) => sample.scenarioMetrics)).to.deep.equal([
+        { insertedAspects: 0 },
+        { insertedAspects: 0 },
+      ]);
       const summary = JSON.parse(
         fs.readFileSync(path.join(outputDir, "summary.json"), "utf8")
       ) as {
@@ -395,6 +482,10 @@ describe("BenchmarkRunner scenario injection", () => {
         jobMilliseconds: number;
         reportSchemaVersion: number;
         scenarioId: string;
+        scenarioMetrics?: readonly {
+          readonly sample: number;
+          readonly values: Readonly<Record<string, number | string | boolean>>;
+        }[];
       };
       expect(summary.scenarioId).to.equal(scenario.id);
       expect(summary).to.include({
@@ -404,6 +495,9 @@ describe("BenchmarkRunner scenario injection", () => {
         reportSchemaVersion: 1,
       });
       expect(summary.fixtureGenerator).to.deep.equal(testDescriptor.generator);
+      expect(summary.scenarioMetrics).to.deep.equal([
+        { sample: 1, values: { insertedAspects: 0 } },
+      ]);
       expect(
         fs.readFileSync(path.join(outputDir, "summary.csv"), "utf8")
       ).to.match(

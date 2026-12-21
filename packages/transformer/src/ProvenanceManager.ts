@@ -10,6 +10,7 @@ import {
 } from "@itwin/core-bentley";
 import {
   EditTxn,
+  ElementAspect,
   ElementOwnsExternalSourceAspects,
   type Entity,
   ExternalSource,
@@ -25,17 +26,17 @@ import {
   IModel,
   QueryBinder,
 } from "@itwin/core-common";
-import { TransformerLoggerCategory } from "./TransformerLoggerCategory";
+import { TransformerLoggerCategory } from "./TransformerLoggerCategory.js";
 import type {
   IModelTransformOptions,
   TargetScopeProvenanceJsonProps,
-} from "./IModelTransformer";
-import type { SyncTypeResolver } from "./SyncTypeResolver";
-import type { IModelTransformContext } from "./IModelTransformContext";
+} from "./IModelTransformer.js";
+import type { SyncTypeResolver } from "./SyncTypeResolver.js";
+import type { IModelTransformContext } from "./IModelTransformContext.js";
 import {
   IModelTransformerError,
   IModelTransformerErrorScope,
-} from "./IModelTransformerError";
+} from "./IModelTransformerError.js";
 
 const loggerCategory: string = TransformerLoggerCategory.IModelTransformer;
 
@@ -275,11 +276,9 @@ export class ProvenanceManager {
     let hasTargetRow = await targetReader.step();
     while (hasSourceRow && hasTargetRow) {
       const sourceFedGuid = sourceReader.current.federationGuid as
-        | GuidString
-        | undefined;
+        GuidString | undefined;
       const targetFedGuid = targetReader.current.federationGuid as
-        | GuidString
-        | undefined;
+        GuidString | undefined;
       if (
         sourceFedGuid !== undefined &&
         targetFedGuid !== undefined &&
@@ -311,6 +310,7 @@ export class ProvenanceManager {
       FROM bis.ExternalSourceAspect esa
       WHERE Scope.Id=:scopeId
         AND Kind=:kind
+      ORDER BY esa.Identifier, esa.ECInstanceId DESC
     `;
 
     // Technically this will a second time call the function (as documented) on
@@ -524,7 +524,7 @@ export class ProvenanceManager {
           message: "Provenance scope conflict",
         });
       }
-      if (!this._transformerOptions.noProvenance) {
+      if (this._transformerOptions.enableProvenance !== false) {
         const id = provenanceEditTxn.insertAspect({
           ...aspectProps,
           jsonProperties: JSON.stringify(aspectProps.jsonProperties) as any,
@@ -718,17 +718,14 @@ export class ProvenanceManager {
   }: {
     initializeReverseSyncVersion?: boolean;
     sourceChangeDataState:
-      | "uninited"
-      | "has-changes"
-      | "no-changes"
-      | "unconnected";
+      "uninited" | "has-changes" | "no-changes" | "unconnected";
   }) {
     const shouldSkipSyncVersionUpdate =
       !initializeReverseSyncVersion && sourceChangeDataState !== "has-changes";
     if (shouldSkipSyncVersionUpdate) return;
 
-    // If noProvenance is set, there's no scope ESA to update
-    if (this._transformerOptions.noProvenance) return;
+    // If provenance is disabled, there's no scope ESA to update
+    if (this._transformerOptions.enableProvenance === false) return;
 
     if (this._targetScopeProvenanceProps === undefined)
       throw new Error("_targetScopeProvenanceProps should be set by now");
@@ -887,6 +884,15 @@ export class ProvenanceManager {
       isReverseSynchronization: boolean;
       targetScopeElementId: Id64String;
       forceOldRelationshipProvenanceMethod: boolean;
+      /** Already-known source-endpoint element ids of the relationships, used to skip the
+       * per-relationship endpoint query when the caller knows the needed id.
+       */
+      knownEndpoints?: {
+        /** `SourceECInstanceId` of the relationship identified by `sourceRelInstanceId` in `sourceDb`. */
+        sourceRelSourceElementId?: Id64String;
+        /** `SourceECInstanceId` of the relationship identified by `targetRelInstanceId` in `targetDb`. */
+        targetRelSourceElementId?: Id64String;
+      };
     }
   ): Promise<ExternalSourceAspectProps> {
     const provenanceDb = args.isReverseSynchronization
@@ -899,21 +905,28 @@ export class ProvenanceManager {
       ? sourceRelInstanceId
       : targetRelInstanceId;
 
-    const sql =
-      "SELECT SourceECInstanceId FROM bis.ElementRefersToElements WHERE ECInstanceId=?";
-    const params = new QueryBinder().bindId(1, provenanceRelInstanceId);
-    const reader = provenanceDb.createQueryReader(sql, params, {
-      usePrimaryConn: true,
-    });
-    if (!(await reader.step()))
-      ITwinError.throwError({
-        iTwinErrorId: {
-          scope: IModelTransformerErrorScope,
-          key: IModelTransformerError.RelationshipProvenanceNotFound,
-        },
-        message: "relationship provenance query returned no rows",
+    // the provenance relationship lives in the provenanceDb, so its known source-endpoint id is
+    // the source rel's on reverse synchronization and the target rel's otherwise
+    let elementId = args.isReverseSynchronization
+      ? args.knownEndpoints?.sourceRelSourceElementId
+      : args.knownEndpoints?.targetRelSourceElementId;
+    if (undefined === elementId) {
+      const sql =
+        "SELECT SourceECInstanceId FROM bis.ElementRefersToElements WHERE ECInstanceId=?";
+      const params = new QueryBinder().bindId(1, provenanceRelInstanceId);
+      const reader = provenanceDb.createQueryReader(sql, params, {
+        usePrimaryConn: true,
       });
-    const elementId = reader.current[0];
+      if (!(await reader.step()))
+        ITwinError.throwError({
+          iTwinErrorId: {
+            scope: IModelTransformerErrorScope,
+            key: IModelTransformerError.RelationshipProvenanceNotFound,
+          },
+          message: "relationship provenance query returned no rows",
+        });
+      elementId = reader.current[0] as Id64String;
+    }
 
     const jsonProperties = args.forceOldRelationshipProvenanceMethod
       ? { targetRelInstanceId }
@@ -955,7 +968,11 @@ export class ProvenanceManager {
   public async initRelationshipProvenance(
     sourceRelInstanceId: Id64String,
     targetRelInstanceId: Id64String,
-    forceOldRelationshipProvenanceMethod: boolean
+    forceOldRelationshipProvenanceMethod: boolean,
+    knownEndpoints?: {
+      sourceRelSourceElementId?: Id64String;
+      targetRelSourceElementId?: Id64String;
+    }
   ): Promise<ExternalSourceAspectProps> {
     return ProvenanceManager.initRelationshipProvenanceOptions(
       sourceRelInstanceId,
@@ -966,41 +983,12 @@ export class ProvenanceManager {
         isReverseSynchronization: await this._isReverseSynchronization(),
         targetScopeElementId: this._targetScopeElementId,
         forceOldRelationshipProvenanceMethod,
+        knownEndpoints,
       }
     );
   }
 
   // ── Provenance queries ─────────────────────────────────────────────────
-
-  /**
-   * Queries the provenanceDb for an ESA whose identifier matches the provided element ID.
-   * @param entityInProvenanceSourceId ID of the element in the provenanceSourceDb
-   */
-  public async queryProvenanceForElement(
-    entityInProvenanceSourceId: Id64String
-  ): Promise<Id64String | undefined> {
-    const sql = `
-        SELECT esa.Element.Id
-        FROM Bis.ExternalSourceAspect esa
-        WHERE esa.Kind=?
-          AND esa.Scope.Id=?
-          AND esa.Identifier=?
-      `;
-    const params = new QueryBinder();
-    params.bindString(1, ExternalSourceAspect.Kind.Element);
-    params.bindId(2, this._targetScopeElementId);
-    params.bindString(3, entityInProvenanceSourceId);
-    const result = (await this.getProvenanceDb()).createQueryReader(
-      sql,
-      params,
-      {
-        usePrimaryConn: true,
-      }
-    );
-    if (await result.step()) {
-      return result.current.id;
-    } else return undefined;
-  }
 
   /**
    * Queries the provenanceDb for an ESA whose identifier matches the provided relationship ID.
@@ -1070,4 +1058,18 @@ export class ProvenanceManager {
         this._transformerOptions.skipPropagateChangesToRootElements ?? true,
     });
   }
+}
+
+/** Whether an aspect is transformer provenance for the current target scope: an ExternalSourceAspect owned by or scoped to `targetScopeElementId`. Cleanup never deletes transformer provenance.
+ * @internal
+ */
+export function isTransformerProvenanceAspect(
+  aspect: ElementAspect,
+  targetScopeElementId: Id64String
+): aspect is ExternalSourceAspect {
+  return (
+    aspect instanceof ExternalSourceAspect &&
+    (aspect.element.id === targetScopeElementId ||
+      aspect.scope?.id === targetScopeElementId)
+  );
 }

@@ -6,7 +6,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { IModelHost } from "@itwin/core-backend";
 import { CleanupTask, runWithCleanup } from "../../../Cleanup.js";
 import {
   assertScenarioSupportsFixture,
@@ -15,12 +14,19 @@ import {
 import {
   BenchmarkScenario,
   BenchmarkScenarioDefinition,
+  BenchmarkScenarioMetrics,
+  ScenarioConfiguration,
 } from "./BenchmarkScenario.js";
 import {
   FixtureDescriptor,
   FixtureTopology,
 } from "../fixtures/FixtureDescriptor.js";
-import { ConfiguredFixture } from "../fixtures/FixtureRecipe.js";
+import {
+  assertExternalFixtureSourceOutsideDirectory,
+  ConfiguredFixture,
+  withExternalFixtureSourceIdentity,
+} from "../fixtures/FixtureRecipe.js";
+import { IModelInventory } from "../fixtures/IModelInventory.js";
 import {
   FixtureArtifactManifest,
   readFixtureArtifact,
@@ -31,9 +37,12 @@ import {
   PreparedDataset,
   requireFixtureArtifact,
 } from "../fixtures/FixtureProvider.js";
-import { quickTestHub } from "../fixtures/QuickTestHub.js";
 import { quickPath } from "../support/paths.js";
 import { TransformerProvenance } from "../comparison/TransformerProvenance.js";
+import {
+  shutdownQuickIModelHost,
+  startQuickIModelHost,
+} from "./QuickIModelHost.js";
 
 export const benchmarkOutputMarkerName =
   ".imodel-transformer-quick-performance";
@@ -112,12 +121,22 @@ export function prepareBenchmarkOutputDirectory(outputDir: string): void {
   }
 }
 
+export function prepareBenchmarkOutputDirectoryForFixture(
+  outputDir: string,
+  fixture: ConfiguredFixture
+): void {
+  assertExternalFixtureSourceOutsideDirectory(fixture, outputDir);
+  prepareBenchmarkOutputDirectory(outputDir);
+}
+
 export interface BenchmarkSample {
   readonly cpuSystemMilliseconds: number;
   readonly cpuUserMilliseconds: number;
   readonly fixtureId: string;
   readonly fixtureGenerator: FixtureDescriptor["generator"];
+  readonly fixtureInventory?: IModelInventory;
   readonly fixtureRecipeHash: string;
+  readonly fixtureSource?: FixtureDescriptor["source"];
   readonly fixtureContentHash?: string;
   readonly fixtureVersion: number;
   readonly measured: boolean;
@@ -130,6 +149,8 @@ export interface BenchmarkSample {
   readonly reportSchemaVersion: typeof benchmarkReportSchemaVersion;
   readonly sample: number;
   readonly scenarioId: string;
+  readonly scenarioConfiguration?: ScenarioConfiguration;
+  readonly scenarioMetrics?: BenchmarkScenarioMetrics;
   readonly semanticDigest: string;
   readonly teardownMilliseconds: number;
   readonly topology: FixtureTopology;
@@ -141,6 +162,37 @@ export interface BenchmarkSample {
 interface BenchmarkExecution {
   readonly measured: boolean;
   readonly sample: number;
+}
+
+export interface BenchmarkMeasurementContext {
+  readonly fixtureId: string;
+  readonly measured: boolean;
+  readonly sample: number;
+  readonly scenarioId: string;
+}
+
+export type BenchmarkMeasurement = (
+  measure: () => Promise<void>,
+  context: BenchmarkMeasurementContext
+) => Promise<void>;
+
+interface BenchmarkExecutionOptions {
+  readonly fixtureArtifactDirectory?: string;
+  readonly measurement?: BenchmarkMeasurement;
+  readonly recordSamples?: boolean;
+  readonly transformerProvenance?: TransformerProvenance;
+}
+
+const defaultBenchmarkMeasurement: BenchmarkMeasurement = async (measure) =>
+  measure();
+
+export function reusableFixtureIdentity(descriptor: FixtureDescriptor): string {
+  const {
+    generator: _generator,
+    recipeHash: _recipeHash,
+    ...configuredFixture
+  } = descriptor;
+  return JSON.stringify(configuredFixture);
 }
 
 export class BenchmarkRunner {
@@ -182,12 +234,23 @@ export class BenchmarkRunner {
       throw new Error(
         "Quick performance sample zero must be the warm-up and positive samples must be measured"
       );
-    const [result] = await this.runExecutions(
-      [{ measured, sample }],
+    const [result] = await this.runExecutions([{ measured, sample }], {
       fixtureArtifactDirectory,
-      transformerProvenance
-    );
+      transformerProvenance,
+    });
     return result;
+  }
+
+  /**
+   * Run one pristine measured sample through a custom measurement wrapper. Profiling tools use
+   * this boundary without changing normal benchmark execution or scenario implementations.
+   */
+  public async runProfile(measurement: BenchmarkMeasurement): Promise<string> {
+    const [result] = await this.runExecutions([{ measured: true, sample: 1 }], {
+      measurement,
+      recordSamples: false,
+    });
+    return result.semanticDigest;
   }
 
   /**
@@ -199,6 +262,14 @@ export class BenchmarkRunner {
   ): Promise<FixtureArtifactManifest> {
     assertSafeBenchmarkOutputPath(artifactDirectory);
     const stagingDirectory = `${artifactDirectory}.building`;
+    assertExternalFixtureSourceOutsideDirectory(
+      this._fixture,
+      artifactDirectory
+    );
+    assertExternalFixtureSourceOutsideDirectory(
+      this._fixture,
+      stagingDirectory
+    );
     fs.rmSync(stagingDirectory, { recursive: true, force: true });
     fs.rmSync(artifactDirectory, { recursive: true, force: true });
     const provider = getFixtureProvider(this._fixture.descriptor);
@@ -206,7 +277,7 @@ export class BenchmarkRunner {
     let completed = false;
     let shutdownSucceeded = false;
     return runWithCleanup(async () => {
-      await IModelHost.startup({ hubAccess: quickTestHub });
+      await startQuickIModelHost();
       const manifest = await runWithCleanup(async () => {
         built = await provider.build(this._fixture, stagingDirectory);
         requireFixtureArtifact(built);
@@ -230,7 +301,7 @@ export class BenchmarkRunner {
       {
         name: "shut down IModelHost after reusable fixture build",
         run: async () => {
-          if (IModelHost.isValid) await IModelHost.shutdown();
+          await shutdownQuickIModelHost();
           shutdownSucceeded = true;
         },
       },
@@ -246,13 +317,17 @@ export class BenchmarkRunner {
 
   private async runExecutions(
     executions: readonly BenchmarkExecution[],
-    fixtureArtifactDirectory?: string,
-    transformerProvenance?: TransformerProvenance
+    {
+      fixtureArtifactDirectory,
+      measurement = defaultBenchmarkMeasurement,
+      recordSamples = true,
+      transformerProvenance,
+    }: BenchmarkExecutionOptions = {}
   ): Promise<BenchmarkSample[]> {
-    prepareBenchmarkOutputDirectory(this._outputDir);
+    prepareBenchmarkOutputDirectoryForFixture(this._outputDir, this._fixture);
     const samples: BenchmarkSample[] = [];
     await runWithCleanup(async () => {
-      await IModelHost.startup({ hubAccess: quickTestHub });
+      await startQuickIModelHost();
       let ownsBuild = true;
       let built: BuiltFixture;
       if (fixtureArtifactDirectory === undefined) {
@@ -262,20 +337,19 @@ export class BenchmarkRunner {
         );
       } else {
         const artifact = readFixtureArtifact(fixtureArtifactDirectory);
-        const localIdentity = JSON.stringify({
-          ...this._fixture.descriptor,
-          generator: {
-            coreBackend: this._fixture.descriptor.generator.coreBackend,
-            node: this._fixture.descriptor.generator.node,
-          },
-        });
-        const artifactIdentity = JSON.stringify({
-          ...artifact.manifest.descriptor,
-          generator: {
-            coreBackend: artifact.manifest.descriptor.generator.coreBackend,
-            node: artifact.manifest.descriptor.generator.node,
-          },
-        });
+        const expectedFixture =
+          artifact.manifest.descriptor.source === undefined
+            ? this._fixture
+            : withExternalFixtureSourceIdentity(
+                this._fixture,
+                artifact.manifest.descriptor.source
+              );
+        const localIdentity = reusableFixtureIdentity(
+          expectedFixture.descriptor
+        );
+        const artifactIdentity = reusableFixtureIdentity(
+          artifact.manifest.descriptor
+        );
         if (localIdentity !== artifactIdentity)
           throw new Error(
             "Reusable fixture artifact does not match the configured candidate workload"
@@ -335,17 +409,28 @@ export class BenchmarkRunner {
               sampleDir,
               `quick-sample-${sample}`
             );
-            scenario = this._scenario.factory(dataset);
+            const activeScenario = this._scenario.factory(dataset);
+            scenario = activeScenario;
+            await activeScenario.prepare?.();
             const rssBefore = process.memoryUsage().rss;
             const cpuBefore = process.cpuUsage();
             const wallStart = process.hrtime.bigint();
-            await scenario.measure();
+            const measure = async () => {
+              await activeScenario.measure();
+            };
+            await measurement(measure, {
+              fixtureId: descriptor.id,
+              measured,
+              sample,
+              scenarioId: this._scenario.id,
+            });
             const wallMilliseconds =
               Number(process.hrtime.bigint() - wallStart) / 1_000_000;
             const cpu = process.cpuUsage(cpuBefore);
             const rssDeltaBytes = process.memoryUsage().rss - rssBefore;
             const verificationStart = process.hrtime.bigint();
-            const semanticDigest = await scenario.finish();
+            const semanticDigest = await activeScenario.finish();
+            const scenarioMetrics = activeScenario.getMetrics?.();
             const verificationMilliseconds =
               Number(process.hrtime.bigint() - verificationStart) / 1_000_000;
             return {
@@ -355,7 +440,11 @@ export class BenchmarkRunner {
               fixtureGenerator: descriptor.generator,
               fixtureId: descriptor.id,
               fixtureContentHash: built.artifact?.manifest.contentHash,
+              fixtureInventory: built.artifact?.manifest.iModelInventory,
               fixtureRecipeHash: descriptor.recipeHash,
+              ...(descriptor.source === undefined
+                ? {}
+                : { fixtureSource: descriptor.source }),
               fixtureVersion: descriptor.version,
               measured,
               operations: descriptor.distribution.operations,
@@ -364,6 +453,8 @@ export class BenchmarkRunner {
               rssDeltaBytes,
               sample,
               scenarioId: this._scenario.id,
+              scenarioConfiguration: this._scenario.configuration,
+              ...(scenarioMetrics === undefined ? {} : { scenarioMetrics }),
               semanticDigest,
               topology: descriptor.layout.topology,
               transformerProvenance,
@@ -380,10 +471,11 @@ export class BenchmarkRunner {
             teardownMilliseconds,
           };
           samples.push(sampleResult);
-          fs.appendFileSync(
-            path.join(this._outputDir, "samples.jsonl"),
-            `${JSON.stringify(sampleResult)}\n`
-          );
+          if (recordSamples)
+            fs.appendFileSync(
+              path.join(this._outputDir, "samples.jsonl"),
+              `${JSON.stringify(sampleResult)}\n`
+            );
         }
       }, [
         {
@@ -397,7 +489,7 @@ export class BenchmarkRunner {
       {
         name: "shut down IModelHost after quick performance run",
         run: async () => {
-          if (IModelHost.isValid) await IModelHost.shutdown();
+          await shutdownQuickIModelHost();
         },
       },
     ]);

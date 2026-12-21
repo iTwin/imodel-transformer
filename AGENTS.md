@@ -11,14 +11,20 @@ Guidance for AI agents working in `iTwin/imodel-transformer`. Read `packages/tra
 | `packages/performance-tests`   | Vitest weekly and quick performance suites. Run them explicitly; root `pnpm test` excludes this package. |
 | `packages/performance-scripts` | Performance profiling helpers.                                                                           |
 
+## Dependencies
+
+- A dependency declared by two or more workspace packages uses `"catalog:"`, with its version in the `catalog:` block of `pnpm-workspace.yaml`. When a second package adds a dependency, move it into the catalog. `@itwin/core-*` and `@itwin/ecschema-*` dev dependencies always use the catalog so they move together. Keep `peerDependencies` as literal ranges because they state what consumers may install.
+- Changing a catalog version that `packages/transformer` uses requires a beachball change file, even when the bump targets another package. Use type `none` when the published package is unaffected.
+- ESLint and Prettier tooling is declared only in the root `package.json`; package scripts resolve it from there.
+
 ## Build and test
 
-- In `packages/transformer`, use `pnpm build`, `pnpm test`, and `pnpm cover`. Vitest runs `src/test/**/*.test.ts` directly; `build` type-checks all sources, emits only production CommonJS, and extracts the public API.
+- In `packages/transformer`, use `pnpm build`, `pnpm test`, and `pnpm cover`. Vitest runs `src/test/**/*.test.ts` directly; `build` type-checks all sources, emits only production ESM, and extracts the public API.
 - `pnpm cover` uses Vitest's V8 provider, enforces the configured thresholds, and writes reports to `packages/transformer/coverage`.
 - `extract-api` regenerates `common/api/*`. Never edit those files manually. Commit regenerated reports when a public API changes.
 - `src/test/setupVitest.ts` starts and stops `IModelHost` and registers custom assertions for each test file. Tests run in a bounded pool of forked workers with worker-local output directories.
 - `HubMock` comes from `@itwin/core-backend` internals.
-- In `packages/performance-tests`, `pnpm test` runs the credential-dependent weekly suite, `pnpm exec vitest run test/unit` runs its infrastructure tests, `pnpm test:quick-harness` validates the credential-free quick harness, and `pnpm test:quick` runs the quick benchmark. Build `packages/transformer` with `pnpm build:cjs` before running quick commands.
+- In `packages/performance-tests`, `pnpm test` runs the credential-dependent weekly suite, `pnpm exec vitest run test/unit` runs its infrastructure tests, `pnpm test:quick-harness` validates the credential-free quick harness, and `pnpm test:quick` runs the quick benchmark. Build `packages/transformer` with `pnpm build:esm` before running quick commands.
 
 ### Edit transactions
 

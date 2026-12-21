@@ -56,8 +56,18 @@ describe("A/B comparison reporting", () => {
   it("calculates the candidate percentage delta from arm medians", () => {
     expect(percentageDelta(100, 110)).to.equal(10);
     const summary = createComparisonSummary(input());
-    expect(summary.baseline.medianMilliseconds).to.equal(100);
-    expect(summary.candidate.medianMilliseconds).to.equal(110);
+    expect(summary.baseline).to.include({
+      medianMilliseconds: 100,
+      p90Milliseconds: 108,
+      minimumMilliseconds: 90,
+      maximumMilliseconds: 110,
+    });
+    expect(summary.candidate).to.include({
+      medianMilliseconds: 110,
+      p90Milliseconds: 118.8,
+      minimumMilliseconds: 99,
+      maximumMilliseconds: 121,
+    });
     expect(summary.percentageDelta).to.be.closeTo(10, 0.000_001);
     expect(summary.informationalStatus).to.equal(
       "candidate-slower-than-threshold"
@@ -65,12 +75,50 @@ describe("A/B comparison reporting", () => {
     expect(summary.informationalOnly).to.equal(true);
   });
 
+  it("summarizes worker-reported peak RSS", () => {
+    const withMemory = input();
+    withMemory.baseline.samples = withMemory.baseline.samples.map(
+      (sample, index) => ({
+        ...sample,
+        ...(sample.measured
+          ? { workerPeakRssBytes: [90, 100, 110][index - 1] * 1048576 }
+          : {}),
+      })
+    );
+    withMemory.candidate.samples = withMemory.candidate.samples.map(
+      (sample, index) => ({
+        ...sample,
+        ...(sample.measured
+          ? { workerPeakRssBytes: [99, 110, 121][index - 1] * 1048576 }
+          : {}),
+      })
+    );
+
+    const summary = createComparisonSummary(withMemory);
+    expect(summary.baseline.medianPeakRssBytes).to.equal(100 * 1048576);
+    expect(summary.candidate.medianPeakRssBytes).to.equal(110 * 1048576);
+  });
+
   it("writes a simple JSON, Markdown, and raw-sample report", () => {
     const outputDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "quick-ab-report-")
     );
     temporaryDirectories.push(outputDir);
-    const summary = ComparisonReporter.write(outputDir, input());
+    const reportInput = input();
+    reportInput.candidate.samples = reportInput.candidate.samples.map(
+      (sample) => {
+        if (sample.transformerProvenance === undefined)
+          throw new Error("Test sample is missing transformer provenance");
+        return {
+          ...sample,
+          transformerProvenance: {
+            ...sample.transformerProvenance,
+            coreBackendVersion: "5.13.0",
+          },
+        };
+      }
+    );
+    const summary = ComparisonReporter.write(outputDir, reportInput);
     const report = JSON.parse(
       fs.readFileSync(path.join(outputDir, "comparison.json"), "utf8")
     ) as typeof summary;
@@ -92,10 +140,83 @@ describe("A/B comparison reporting", () => {
     });
     expect(markdown).to.contain("Informational only");
     expect(markdown).to.contain("does not establish statistical confidence");
+    expect(markdown).to.contain("## Run configuration");
     expect(markdown).to.contain(
-      "Prepared target: baseline `base-sha` with transformer `0.6.0`"
+      "| Scenario | Mode | Fixture | Source iModel scale | Samples |"
     );
+    expect(markdown).to.contain("1.00 MiB · 10 schemas · 100 classes");
+    expect(markdown).to.contain("3 + 1 warm-up/arm");
+    expect(markdown).to.contain(
+      "Prepared target: baseline <code>base-sha</code> with transformer <code>0.6.0</code>."
+    );
+    expect(markdown).to.contain("## Result");
+    expect(markdown).to.contain(
+      "Core backend: baseline <code>5.10.3</code>, candidate <code>5.13.0</code>."
+    );
+    expect(markdown).to.contain("| Arm | Revision | Transformer | Median |");
+    expect(markdown).to.contain(
+      "**Relative performance:** Candidate is 1.10× slower than baseline."
+    );
+    expect(markdown).to.contain(
+      "How to interpret <code>candidate-slower-than-threshold</code>"
+    );
+    expect(markdown).to.contain("Where are the individual measurements?");
+    expect(markdown).not.to.contain("90.00 ms, 100.00 ms, 110.00 ms");
     expect(records).to.have.length(8);
+  });
+
+  it("describes faster and equal candidate medians", () => {
+    const cases = [
+      {
+        candidateMilliseconds: [45, 50, 55],
+        expected:
+          "**Relative performance:** Candidate is 2.00× faster than baseline.",
+      },
+      {
+        candidateMilliseconds: [90, 100, 110],
+        expected:
+          "**Relative performance:** Candidate and baseline have equal median duration.",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const outputDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "quick-ab-report-relative-")
+      );
+      temporaryDirectories.push(outputDir);
+      const comparison = input();
+      comparison.candidate.samples = armSamples(testCase.candidateMilliseconds);
+
+      ComparisonReporter.write(outputDir, comparison);
+      const markdown = fs.readFileSync(
+        path.join(outputDir, "comparison.md"),
+        "utf8"
+      );
+      expect(markdown).to.contain(testCase.expected);
+    }
+  });
+
+  it("escapes scenario configuration in Markdown tables", () => {
+    const outputDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "quick-ab-report-escaped-")
+    );
+    temporaryDirectories.push(outputDir);
+    const escaped = input();
+    escaped.baseline.samples = escaped.baseline.samples.map((sample) => ({
+      ...sample,
+      scenarioConfiguration: { mode: "scan|next\nline" },
+    }));
+    escaped.candidate.samples = escaped.candidate.samples.map((sample) => ({
+      ...sample,
+      scenarioConfiguration: { mode: "scan|next\nline" },
+    }));
+
+    ComparisonReporter.write(outputDir, escaped);
+    const markdown = fs.readFileSync(
+      path.join(outputDir, "comparison.md"),
+      "utf8"
+    );
+    expect(markdown).to.contain("<code>scan&#124;next line</code>");
   });
 
   it("rejects configuration and semantic mismatches", () => {
@@ -107,12 +228,33 @@ describe("A/B comparison reporting", () => {
       /identical scenario and configured fixture/
     );
 
+    const mismatchedConfiguration = input();
+    mismatchedConfiguration.candidate.samples = armSamples([99, 110, 121]).map(
+      (sample) => ({
+        ...sample,
+        scenarioConfiguration: { mode: "different" },
+      })
+    );
+    expect(() => createComparisonSummary(mismatchedConfiguration)).to.throw(
+      /identical scenario and configured fixture/
+    );
+
     const mismatchedSemantics = input();
     mismatchedSemantics.candidate.samples = armSamples([99, 110, 121]).map(
       (sample) => ({ ...sample, semanticDigest: "different-result" })
     );
     expect(() => createComparisonSummary(mismatchedSemantics)).to.throw(
       /different semantic results/
+    );
+  });
+
+  it("rejects invalid peak RSS values", () => {
+    const invalid = input();
+    invalid.baseline.samples = invalid.baseline.samples.map((sample, index) =>
+      index === 1 ? { ...sample, workerPeakRssBytes: 0 } : sample
+    );
+    expect(() => createComparisonSummary(invalid)).to.throw(
+      /baseline peak RSS samples must be positive finite numbers/
     );
   });
 
@@ -129,15 +271,12 @@ describe("A/B comparison reporting", () => {
     );
   });
 
-  it("keeps arm transformer provenance outside workload identity", () => {
+  it("reports different transformer and Core runtime provenance per arm", () => {
     const versioned = input();
     versioned.baseline.samples = armSamples([90, 100, 110]).map((sample) => ({
       ...sample,
-      fixtureGenerator: {
-        ...sample.fixtureGenerator,
-        transformer: "baseline-author-version",
-      },
       transformerProvenance: {
+        coreBackendVersion: "5.10.3",
         contentHash: "baseline-transformer-hash",
         entryPoint: "baseline/transformer.js",
         version: "baseline-version",
@@ -145,11 +284,8 @@ describe("A/B comparison reporting", () => {
     }));
     versioned.candidate.samples = armSamples([99, 110, 121]).map((sample) => ({
       ...sample,
-      fixtureGenerator: {
-        ...sample.fixtureGenerator,
-        transformer: "candidate-author-version",
-      },
       transformerProvenance: {
+        coreBackendVersion: "5.13.0",
         contentHash: "candidate-transformer-hash",
         entryPoint: "candidate/transformer.js",
         version: "candidate-version",
@@ -163,6 +299,12 @@ describe("A/B comparison reporting", () => {
     );
     expect(summary.candidate.transformerProvenance.version).to.equal(
       "candidate-version"
+    );
+    expect(summary.baseline.transformerProvenance.coreBackendVersion).to.equal(
+      "5.10.3"
+    );
+    expect(summary.candidate.transformerProvenance.coreBackendVersion).to.equal(
+      "5.13.0"
     );
   });
 

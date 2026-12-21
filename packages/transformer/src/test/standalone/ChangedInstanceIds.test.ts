@@ -3,10 +3,9 @@
  * See LICENSE.md in the project root for license terms and full copyright notice.
  *--------------------------------------------------------------------------------------------*/
 import * as path from "node:path";
-import { KnownTestLocations } from "../TestUtils";
+import { KnownTestLocations } from "../TestUtils/index.js";
 import {
   ChangeInstance,
-  ChangesetReader,
   DocumentListModel,
   Drawing,
   ElementGroupsMembers,
@@ -22,22 +21,23 @@ import {
 import {
   expectTransformerError,
   IModelTransformerTestUtils,
-} from "../IModelTransformerUtils";
+} from "../IModelTransformerUtils.js";
 import { Id64String, ITwinError } from "@itwin/core-bentley";
 import {
-  ChangesetFileProps,
   ElementProps,
   ExternalSourceAspectProps,
   IModel,
   QueryBinder,
 } from "@itwin/core-common";
-import { ChangedInstanceIds, ChangedInstanceOps } from "../../IModelExporter";
+import {
+  ChangedInstanceIds,
+  ChangedInstanceOps,
+} from "../../IModelExporter.js";
 import {
   IModelTransformerError,
   IModelTransformerErrorScope,
-} from "../../IModelTransformerError";
+} from "../../IModelTransformerError.js";
 import { expect } from "vitest";
-import { ChangesetScanner } from "../../ChangesetScanner";
 
 describe("ChangedInstanceIds", () => {
   const outputDir = path.join(
@@ -79,27 +79,6 @@ describe("ChangedInstanceIds", () => {
         IModelTransformerError.ChangedInstanceMetadataMissing,
         "ECClassId was not found for id: 0x1! Table is : bis_Element"
       );
-    });
-
-    it("preserves ChangesetReader errors", async () => {
-      const readerError = new Error("reader failed");
-      const openFileSpy = vi
-        .spyOn(ChangesetReader, "openFile")
-        .mockImplementation(() => {
-          throw readerError;
-        });
-      try {
-        await ChangesetScanner.scan(
-          sourceDb,
-          [{ pathname: "unused" } as ChangesetFileProps],
-          new ChangedInstanceIds(sourceDb)
-        );
-        expect.fail("Expected scan to throw");
-      } catch (error) {
-        expect(error).toBe(readerError);
-      } finally {
-        openFileSpy.mockRestore();
-      }
     });
   });
 
@@ -632,7 +611,9 @@ describe("ChangedInstanceIds", () => {
       assertHasValues(sourceDbChanges.aspect, "aspect", [], [], []);
       assertHasValues(sourceDbChanges.relationship, "relationship", [], [], []);
     });
+  });
 
+  describe("addChange", () => {
     it("recovers the current owner when an aspect update omits Element.Id", async () => {
       const reader = sourceDb.createQueryReader(
         `SELECT ECClassId FROM ${ExternalSourceAspect.classFullName}
@@ -661,6 +642,149 @@ describe("ChangedInstanceIds", () => {
       expect([...sourceDbChanges.aspectOwnerElementIds]).to.deep.equal([
         childDrawing1.id,
       ]);
+    });
+  });
+
+  describe("addChangeRecord", () => {
+    const classIdOf = (id: Id64String, classFullName: string) =>
+      sourceDb.withQueryReader(
+        `SELECT ECClassId FROM ${classFullName} WHERE ECInstanceId=:id`,
+        (reader) => {
+          expect(reader.step()).to.be.true;
+          return reader.current[0] as Id64String;
+        },
+        new QueryBinder().bindId("id", id)
+      );
+
+    it("categorizes changes by class and records aspect owners", async () => {
+      const ids = new ChangedInstanceIds(sourceDb);
+      await ids.addChangeRecord({
+        id: childDrawing1.id!,
+        ecClassId: classIdOf(childDrawing1.id!, "BisCore.Element"),
+        op: "Updated",
+      });
+      // The owner given for a deleted aspect is used without reading the source iModel.
+      await ids.addChangeRecord({
+        id: "0xffffffffff",
+        ecClassId: classIdOf(aspect1Id, ExternalSourceAspect.classFullName),
+        op: "Deleted",
+        aspectOwnerElementId: childDrawing2.id,
+      });
+
+      assertHasValues(ids.element, "element", [], [childDrawing1.id!], []);
+      assertHasValues(ids.aspect, "aspect", [], [], ["0xffffffffff"]);
+      expect([...ids.aspectOwnerElementIds]).to.deep.equal([childDrawing2.id]);
+    });
+
+    it("requires the owner of a deleted aspect", async () => {
+      const ids = new ChangedInstanceIds(sourceDb);
+      const ecClassId = classIdOf(
+        aspect1Id,
+        ExternalSourceAspect.classFullName
+      );
+      await expectTransformerError(
+        ids.addChangeRecord({ id: "0xffffffffff", ecClassId, op: "Deleted" }),
+        IModelTransformerError.AspectOwnerRequired,
+        "Deleted ElementAspect change 0xffffffffff requires the owning element ID."
+      );
+      // An inserted aspect needs no owner, because a later delete of it must give one.
+      await ids.addChangeRecord({
+        id: "0xffffffffff",
+        ecClassId,
+        op: "Inserted",
+      });
+      assertHasValues(ids.aspect, "aspect", ["0xffffffffff"], [], []);
+    });
+
+    it("combines changes to the same instance in order", async () => {
+      const ids = new ChangedInstanceIds(sourceDb);
+      const ecClassId = classIdOf(childDrawing1.id!, "BisCore.Element");
+      await ids.addChangeRecord({ id: "0x123", ecClassId, op: "Inserted" });
+      await ids.addChangeRecord({ id: "0x123", ecClassId, op: "Deleted" });
+      await ids.addChangeRecord({ id: "0x456", ecClassId, op: "Updated" });
+      await ids.addChangeRecord({ id: "0x456", ecClassId, op: "Deleted" });
+
+      assertHasValues(ids.element, "element", [], [], ["0x456"]);
+    });
+  });
+
+  describe("addChanges", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("resolves uncommitted batch owners and misses without deferring ordinary addChange calls", async () => {
+      await withEditTxn(sourceDb, "create uncommitted aspect", async (txn) => {
+        const owner = Subject.insert(
+          txn,
+          IModel.rootSubjectId,
+          "uncommitted owner"
+        );
+        const props: ExternalSourceAspectProps = {
+          classFullName: ExternalSourceAspect.classFullName,
+          element: { id: owner },
+          scope: { id: IModel.rootSubjectId },
+          kind: "Element",
+          identifier: "aspect",
+        };
+        const aspect = txn.insertAspect(props);
+        const classId = sourceDb.withQueryReader(
+          `SELECT ECClassId FROM ${ExternalSourceAspect.classFullName} WHERE ECInstanceId=:id`,
+          (reader) => {
+            expect(reader.step()).toBe(true);
+            return reader.current[0];
+          },
+          new QueryBinder().bindId("id", aspect)
+        );
+        const change = (id: string): ChangeInstance => ({
+          ECInstanceId: id,
+          ECClassId: classId,
+          $meta: {
+            op: "Updated",
+            stage: "New",
+            tables: ["bis_ElementMultiAspect"],
+            changeIndexes: [1],
+            instanceKey: `${classId}-${id}`,
+            propFilter: PropertyFilter.BisCoreElement,
+            changeFetchedPropNames: [],
+            isIndirectChange: false,
+          },
+        });
+        const ids = new ChangedInstanceIds(sourceDb);
+        const getAspectSpy = vi.spyOn(sourceDb.elements, "getAspect");
+        const bindSpy = vi.spyOn(QueryBinder.prototype, "bindIdSet");
+        let immediateChange: Promise<void> | undefined;
+        function* batch() {
+          yield change(aspect);
+          // Run after the first batch item initialized class metadata, but before the batch finishes.
+          immediateChange = ids.addChange(change(aspect));
+          expect(getAspectSpy).toHaveBeenCalledTimes(1);
+          for (let i = 0; i < 3; i++) {
+            yield change(aspect);
+            yield change("0xffffffffff");
+          }
+        }
+        await ids.addChanges(batch());
+        await immediateChange;
+        expect([...ids.aspectOwnerElementIds]).toEqual([owner]);
+        expect(getAspectSpy).toHaveBeenCalledTimes(1);
+        expect(bindSpy.mock.calls).toEqual([
+          ["aspectIds", new Set([aspect, "0xffffffffff"])],
+        ]);
+
+        let iteratorClosed = false;
+        function* invalidBatch() {
+          try {
+            yield { ...change(aspect), ECClassId: undefined };
+          } finally {
+            iteratorClosed = true;
+          }
+        }
+        await expect(ids.addChanges(invalidBatch())).rejects.toThrow(
+          "ECClassId was not found"
+        );
+        expect(iteratorClosed).toBe(true);
+        await ids.addChange(change(aspect));
+        expect(getAspectSpy).toHaveBeenCalledTimes(2);
+      });
     });
   });
 });

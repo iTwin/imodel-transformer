@@ -136,6 +136,7 @@ function scanDistribution(
         deletes: sizes.deletedRelationships,
       },
       geometryUpdates: 0,
+      direction: "forward",
       sourceChangesets: parameters.changesets,
     },
   };
@@ -313,7 +314,7 @@ export async function applyScanChangesets(
           `${region}-updated-${changeset}-${index}`
         ),
         id,
-      } as PhysicalElementProps)
+      })
     );
   };
 

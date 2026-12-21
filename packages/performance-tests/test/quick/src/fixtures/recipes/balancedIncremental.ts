@@ -77,6 +77,7 @@ function balancedDistribution(
         deletes: 33 * scale,
       },
       geometryUpdates: 6 * scale,
+      direction: "forward",
       sourceChangesets: 8,
     },
   };
@@ -299,7 +300,7 @@ export async function applyBalancedChangesets(
                 }
               : props.placement,
             userLabel: `updated-${index}`,
-          } as PhysicalElementProps);
+          });
           const aspect = db.elements.getAspects(ownerId, multiAspectClass)[0];
           txn.updateAspect({
             ...aspect.toJSON(),

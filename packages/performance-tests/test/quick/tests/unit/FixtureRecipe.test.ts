@@ -56,6 +56,7 @@ describe("configured fixture derivation", () => {
           elements: { deletes: 0, inserts: 0, updates: 0 },
           relationships: { deletes: 0, inserts: 0, updates: 0 },
           geometryUpdates: 0,
+          direction: "forward",
           sourceChangesets: 0,
         },
       }),
@@ -82,6 +83,19 @@ describe("configured fixture derivation", () => {
       seed: 42,
       parameters: { scale: 2 },
       ...overrides,
+    };
+  }
+
+  /** A distribution whose operations change the target in two changesets. */
+  function reverseDistribution({ scale }: TestParameters) {
+    const distribution = recipe().distribution({ scale });
+    return {
+      ...distribution,
+      operations: {
+        ...distribution.operations,
+        direction: "reverse" as const,
+        targetChangesets: 2,
+      },
     };
   }
 
@@ -200,6 +214,7 @@ describe("configured fixture derivation", () => {
         elements: { deletes: 0, inserts: 0, updates: 0 },
         relationships: { deletes: 0, inserts: 0, updates: 0 },
         geometryUpdates: 0,
+        direction: "forward" as const,
         sourceChangesets: 0,
       },
     });
@@ -244,6 +259,86 @@ describe("configured fixture derivation", () => {
 
     await fixture.validate?.({} as BriefcaseDb);
     expect(calls).to.equal(1);
+  });
+
+  it("exposes target changesets only when the recipe declares them", async () => {
+    expect(
+      "applyTargetChangesets" in configureFixture(recipe(), configuration())
+    ).to.equal(false);
+
+    const calls: unknown[][] = [];
+    const fixture = configureFixture(
+      defineFixtureRecipe({
+        ...recipe(),
+        distribution: reverseDistribution,
+        async applyTargetChangesets(targetDb, sourceDb, token, context, state) {
+          calls.push([
+            targetDb,
+            sourceDb,
+            token,
+            context.parameters.scale,
+            state,
+          ]);
+        },
+      }),
+      configuration({ topology: "source-and-empty-target" })
+    );
+    const target = {} as BriefcaseDb;
+    const source = {} as BriefcaseDb;
+    await fixture.applyTargetChangesets?.(target, source, "token", "state");
+
+    expect(calls).to.deep.equal([[target, source, "token", 2, "state"]]);
+  });
+
+  it("rejects target changesets without a live target topology", () => {
+    expect(() =>
+      configureFixture(
+        defineFixtureRecipe({
+          ...recipe(),
+          distribution: reverseDistribution,
+          async applyTargetChangesets() {},
+        }),
+        configuration({ topology: "source-only" })
+      )
+    ).to.throw("requires the source-and-empty-target topology");
+  });
+
+  it("requires target changesets exactly when the operations direction is reverse", () => {
+    const live = configuration({ topology: "source-and-empty-target" });
+    const mismatch = "exactly when its operations direction is reverse";
+    // Reverse operations without the hook that applies them.
+    expect(() =>
+      configureFixture(
+        defineFixtureRecipe({ ...recipe(), distribution: reverseDistribution }),
+        live
+      )
+    ).to.throw(mismatch);
+    // Target changes on a fixture whose operations describe the source.
+    expect(() =>
+      configureFixture(
+        defineFixtureRecipe({
+          ...recipe(),
+          async applyTargetChangesets() {},
+        }),
+        live
+      )
+    ).to.throw(mismatch);
+    // Reverse operations without a target changeset count.
+    expect(() =>
+      configureFixture(
+        defineFixtureRecipe({
+          ...recipe(),
+          distribution: (parameters) => {
+            const reverse = reverseDistribution(parameters);
+            const { targetChangesets: _omitted, ...operations } =
+              reverse.operations;
+            return { ...reverse, operations };
+          },
+          async applyTargetChangesets() {},
+        }),
+        live
+      )
+    ).to.throw(mismatch);
   });
 
   it("rejects structured values that cannot be hashed without collisions", () => {

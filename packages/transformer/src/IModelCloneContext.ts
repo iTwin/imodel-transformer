@@ -29,11 +29,11 @@ import {
   IModelJsNative,
 } from "@itwin/core-backend";
 import { EntityClass } from "@itwin/ecschema-metadata";
-import { ECReferenceTypesCache } from "./ECReferenceTypesCache";
-import { EntityUnifier } from "./EntityUnifier";
-import { TransformerLoggerCategory } from "./TransformerLoggerCategory";
-import { BigMap } from "./BigMap";
-import type { IModelTransformContext } from "./IModelTransformContext";
+import { ECReferenceTypesCache } from "./ECReferenceTypesCache.js";
+import { EntityExistenceCache } from "./EntityExistenceCache.js";
+import { TransformerLoggerCategory } from "./TransformerLoggerCategory.js";
+import { BigMap } from "./BigMap.js";
+import type { IModelTransformContext } from "./IModelTransformContext.js";
 
 const loggerCategory: string = TransformerLoggerCategory.IModelCloneContext;
 
@@ -46,6 +46,11 @@ export class IModelCloneContext
 {
   private _refTypesCache = new ECReferenceTypesCache();
   private _aspectRemapTable = new BigMap<Id64String>();
+
+  /** A positive-only cache of entity existence checks, scoped to the current transformation run.
+   * @internal
+   */
+  public readonly existenceCache = new EntityExistenceCache();
 
   /** perform necessary initialization to use a clone context, namely caching the reference types in the source's schemas */
   public override async initialize() {
@@ -62,6 +67,29 @@ export class IModelCloneContext
     const targetElementProps: ElementProps = this[
       "_nativeContext"
     ].cloneElement(sourceElement.id, cloneOptions);
+    // Native same-iModel cloning clears codes for inserts, but identity mappings are updates.
+    if (
+      !this.isBetweenIModels &&
+      this.findTargetElementId(sourceElement.id) === sourceElement.id
+    ) {
+      targetElementProps.code.value = sourceElement.code.value;
+      if (!Id64.isValidId64(targetElementProps.code.spec)) {
+        const mappedCodeSpecId = this.findTargetCodeSpecId(
+          sourceElement.code.spec
+        );
+        targetElementProps.code.spec = Id64.isValidId64(mappedCodeSpecId)
+          ? mappedCodeSpecId
+          : sourceElement.code.spec;
+      }
+      if (!Id64.isValidId64(targetElementProps.code.scope)) {
+        const mappedCodeScopeId = this.findTargetElementId(
+          sourceElement.code.scope
+        );
+        targetElementProps.code.scope = Id64.isValidId64(mappedCodeScopeId)
+          ? mappedCodeScopeId
+          : sourceElement.code.scope;
+      }
+    }
     // Ensure that all NavigationProperties in targetElementProps have a defined value so "clearing" changes will be part of the JSON used for update
     const sourceElementClass =
       sourceElement.iModel.schemaContext.getSchemaItemSync(
@@ -164,11 +192,7 @@ export class IModelCloneContext
           }
           // Check if the model exists, `findTargetElementId` may have worked because the element exists when the model doesn't.
           // That can occur in the transformer since a submodeled element is imported before its submodel.
-          if (
-            await EntityUnifier.exists(this.targetDb, {
-              entityReference: targetId,
-            })
-          )
+          if (await this.existenceCache.exists(this.targetDb, targetId))
             return targetId;
           break;
         }
@@ -212,11 +236,9 @@ export class IModelCloneContext
               const sourceId = reader.current[0];
               const targetId = reader.current[1];
               const sourceType = reader.current[2] as
-                | ConcreteEntityTypes
-                | "error";
+                ConcreteEntityTypes | "error";
               const targetType = reader.current[3] as
-                | ConcreteEntityTypes
-                | "error";
+                ConcreteEntityTypes | "error";
               if (sourceType === "error" || targetType === "error")
                 throw Error("relationship end had unknown root class");
               return {

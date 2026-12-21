@@ -26,6 +26,7 @@ function reportIdentity(sample: BenchmarkSample): string {
     sample.fixtureGenerator.coreBackend,
     sample.fixtureGenerator.node,
     sample.fixtureGenerator.transformer,
+    ...(sample.fixtureSource === undefined ? [] : [sample.fixtureSource]),
   ]);
 }
 
@@ -71,6 +72,11 @@ export class BenchmarkReporter {
     const reconstruction = samples.map(
       (sample) => sample.reconstructionMilliseconds
     );
+    const scenarioMetrics = measured.flatMap((sample) =>
+      sample.scenarioMetrics === undefined
+        ? []
+        : [{ sample: sample.sample, values: sample.scenarioMetrics }]
+    );
     const phaseSummary = (values: readonly number[]) => ({
       median: median(values),
       maximum: Math.max(...values),
@@ -80,6 +86,9 @@ export class BenchmarkReporter {
       fixtureId: measured[0]?.fixtureId,
       fixtureVersion: identity.fixtureVersion,
       fixtureRecipeHash: identity.fixtureRecipeHash,
+      ...(identity.fixtureSource === undefined
+        ? {}
+        : { fixtureSource: identity.fixtureSource }),
       fixtureGenerator: identity.fixtureGenerator,
       topology: measured[0]?.topology,
       /** Stage 1 runs once per job, so this is a scalar, not a per-sample distribution. */
@@ -88,6 +97,7 @@ export class BenchmarkReporter {
       measuredSamples: measured.length,
       reportSchemaVersion: identity.reportSchemaVersion,
       scenarioId: samples[0].scenarioId,
+      ...(scenarioMetrics.length === 0 ? {} : { scenarioMetrics }),
       varianceStatus: classifyVariance(
         measured.length,
         wallCoefficientOfVariation,

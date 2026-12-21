@@ -21,6 +21,7 @@ import {
   Code,
   ColorDef,
   EcefLocation,
+  GeodeticDatumProps,
   GeographicCRS,
   GeometryStreamBuilder,
   Helmert2DWithZOffset,
@@ -38,16 +39,16 @@ import { assert } from "node:console";
 import {
   IModelTransformer,
   IModelTransformOptions,
-} from "../../IModelTransformer";
+} from "../../IModelTransformer.js";
 import { expect } from "vitest";
 import { Logger } from "@itwin/core-bentley";
-import { TransformerLoggerCategory } from "../../TransformerLoggerCategory";
+import { TransformerLoggerCategory } from "../../TransformerLoggerCategory.js";
 import {
   createStartedEditTxn,
   expectTransformerError,
-} from "../IModelTransformerUtils";
-import { IModelTransformerError } from "../../IModelTransformerError";
-import { KnownTestLocations } from "../TestUtils/KnownTestLocations";
+} from "../IModelTransformerUtils.js";
+import { IModelTransformerError } from "../../IModelTransformerError.js";
+import { KnownTestLocations } from "../TestUtils/KnownTestLocations.js";
 
 interface GeolocationData {
   ecefLocation: EcefLocation | undefined;
@@ -204,17 +205,16 @@ describe("Linear Geolocation Transformations", () => {
     const srcElements = await getGeometric3dElements(sourceDb);
     const srcElemFedGuid = srcElements[0].federationGuid;
 
+    // __PUBLISH_EXTRACT_START__ GeolocationAlignment.try-align-geolocation
     const editTxn = createStartedEditTxn(targetDb);
-    const transformerOptions: IModelTransformOptions = {
-      tryAlignGeolocation: true,
-    };
-    const transfrom = new IModelTransformer(
+    const transformer = new IModelTransformer(
       { source: sourceDb, target: editTxn },
-      transformerOptions
+      { tryAlignGeolocation: true }
     );
-
-    await transfrom.process();
+    await transformer.process();
+    transformer.dispose();
     editTxn.end("save", "clone contents from source");
+    // __PUBLISH_EXTRACT_END__
 
     const srcElemPositionPostTransform =
       targetDb.elements.getElement<GeometricElement3d>(
@@ -229,7 +229,6 @@ describe("Linear Geolocation Transformations", () => {
 
     targetDb.close();
     sourceDb.close();
-    transfrom.dispose();
   });
 
   it("should log a trace if no GCS or ECEF data is present when tryAlignGeolocation is true", async function () {
@@ -355,6 +354,18 @@ describe("Linear Geolocation Transformations", () => {
   });
 });
 
+// Core validates the geographic coordinate system when it writes iModel properties. The tests disable GCS workspaces,
+// so a datum referenced only by id cannot be resolved; define the NAD27 datum and its Clarke 1866 ellipsoid inline.
+const offlineNad27Datum: GeodeticDatumProps = {
+  id: "NAD27",
+  ellipsoidId: "CLRK66",
+  ellipsoid: {
+    id: "CLRK66",
+    equatorialRadius: 6378206.4,
+    polarRadius: 6356583.8,
+  },
+};
+
 describe("Non Linear Geolocation Transformations", () => {
   let horizontalCRS: HorizontalCRS;
   let verticalCRS: VerticalCRS;
@@ -367,7 +378,7 @@ describe("Non Linear Geolocation Transformations", () => {
       description: "",
       source: "Mentor Software Client",
       deprecated: false,
-      datumId: "NAD27",
+      datum: offlineNad27Datum,
       unit: "Meter",
       projection: {
         method: "TransverseMercator",
@@ -805,7 +816,7 @@ describe("Non Linear Geolocation Transformations", () => {
       description: "",
       source: "Mentor Software Client",
       deprecated: false,
-      datumId: "NAD27",
+      datum: offlineNad27Datum,
       unit: "Meter",
       projection: {
         method: "TransverseMercator",

@@ -5,9 +5,9 @@
 
 import * as path from "node:path";
 import * as fs from "node:fs";
-import * as Yargs from "yargs";
+import { loadEnvFile } from "node:process";
+import Yargs from "yargs";
 import { assert, Guid, Logger, LogLevel } from "@itwin/core-bentley";
-import { ProjectsAccessClient } from "@itwin/projects-client";
 import {
   BriefcaseDb,
   IModelDb,
@@ -26,12 +26,11 @@ import { TransformerLoggerCategory } from "@itwin/imodel-transformer";
 import { NamedVersion } from "@itwin/imodels-client-management";
 import { ElementUtils } from "./ElementUtils";
 import { IModelHubUtils, IModelTransformerTestAppHost } from "./IModelHubUtils";
-// eslint-disable-next-line @typescript-eslint/no-redeclare
-import { loggerCategory, Transformer, TransformerOptions } from "./Transformer";
-import * as dotenv from "dotenv";
-import * as dotenvExpand from "dotenv-expand";
-
-import "source-map-support/register";
+import {
+  loggerCategory,
+  Transformer as TestAppTransformer,
+  TransformerOptions,
+} from "./Transformer";
 
 const acquireAccessToken = async () =>
   IModelTransformerTestAppHost.acquireAccessToken();
@@ -40,11 +39,11 @@ void (async () => {
   let targetDb: IModelDb | undefined;
   let sourceDb: IModelDb | undefined;
   try {
-    const envResult = dotenv.config({
-      path: path.resolve(__dirname, "../.env"),
-    });
-    if (!envResult.error) {
-      dotenvExpand(envResult);
+    try {
+      loadEnvFile(path.resolve(__dirname, "../.env"));
+    } catch (error) {
+      // The .env file is optional for offline/local runs.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
 
     const args = Yargs(process.argv.slice(2))
@@ -201,10 +200,10 @@ void (async () => {
           desc: "Exclude a categories (names with comma separators) and their elements from the target iModel",
           type: "string",
         },
-        noProvenance: {
-          desc: "If true, IModelTransformer should not record its provenance.",
+        enableProvenance: {
+          desc: "If false, IModelTransformer does not record its provenance.",
           type: "boolean",
-          default: false,
+          default: true,
         },
         includeSourceProvenance: {
           desc: "Include existing provenance from the source iModel in the target iModel",
@@ -231,7 +230,7 @@ void (async () => {
         },
         danglingReferencesBehavior: {
           desc: "sets danglingReferencesBehavior in the transformer options",
-          default: "reject" as const,
+          default: "ignore" as const,
           choices: ["reject", "ignore"] as const,
         },
       })
@@ -255,20 +254,11 @@ void (async () => {
       );
     }
 
-    let iTwinAccessClient: ProjectsAccessClient | undefined;
     const processChanges =
       args.sourceStartChangesetIndex || args.sourceStartChangesetId;
 
-    if (args.sourceITwinId || args.targetITwinId) {
-      iTwinAccessClient = new ProjectsAccessClient();
-    }
-
     if (args.sourceITwinId) {
       // source is from iModelHub
-      assert(
-        undefined !== iTwinAccessClient,
-        "iTwinAccessClient must have been defined if sourceITwinId is allowed, if you are seeing this, it is a bug"
-      );
       assert(
         undefined !== args.sourceIModelId,
         "if you provide a sourceITwinId, you must provide a sourceIModelId"
@@ -568,10 +558,9 @@ void (async () => {
       excludeSubCategories: args.excludeSubCategories?.split(","),
       excludeCategories: args.excludeCategories?.split(","),
     };
-
     if (processChanges) {
       assert(undefined !== args.sourceStartChangesetId);
-      await Transformer.transformChanges(
+      await TestAppTransformer.transformChanges(
         sourceDb,
         targetDb,
         args.sourceStartChangesetId,
@@ -585,7 +574,7 @@ void (async () => {
       const isolateArg = args.isolateElements ?? args.isolateTrees;
       assert(isolateArg !== undefined);
       const isolateList = isolateArg.split(",");
-      const transformer = await Transformer.transformIsolated(
+      const transformer = await TestAppTransformer.transformIsolated(
         sourceDb,
         targetDb,
         isolateList,
@@ -605,7 +594,11 @@ void (async () => {
       );
       transformer.dispose();
     } else {
-      await Transformer.transformAll(sourceDb, targetDb, transformerOptions);
+      await TestAppTransformer.transformAll(
+        sourceDb,
+        targetDb,
+        transformerOptions
+      );
     }
 
     if (args.exportViewDefinition) {

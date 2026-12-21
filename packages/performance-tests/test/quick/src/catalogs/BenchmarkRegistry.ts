@@ -8,11 +8,27 @@ import { BenchmarkRegistration } from "../framework/BenchmarkRegistration.js";
 import { BenchmarkScenarioDefinition } from "../framework/BenchmarkScenario.js";
 import { changesetScanningBenchmark } from "../scenarios/changesetScanning.js";
 import { incrementalSynchronizationBenchmark } from "../scenarios/incrementalSynchronization.js";
+import { largeBaseIncrementalSynchronizationBenchmark } from "../scenarios/largeBaseIncrementalSynchronization.js";
+import { reverseSynchronizationBenchmark } from "../scenarios/reverseSynchronization.js";
+import { schemaProcessingBenchmark } from "../scenarios/schemaProcessing.js";
+import {
+  aspectHeavyNoopBenchmark,
+  aspectHeavyProcessChangesBenchmark,
+} from "../scenarios/aspectHeavyNoop.js";
+import { standaloneDriveRelationshipProcessingBenchmark } from "../scenarios/standaloneDriveRelationshipProcessing.js";
+import { standaloneFullTransformationBenchmark } from "../scenarios/standaloneFullTransformation.js";
 
 // Every benchmark is added in exactly one explicit place so the compiled CLI remains predictable.
 const registrations: readonly BenchmarkRegistration[] = Object.freeze([
   incrementalSynchronizationBenchmark,
+  largeBaseIncrementalSynchronizationBenchmark,
+  reverseSynchronizationBenchmark,
   changesetScanningBenchmark,
+  schemaProcessingBenchmark,
+  standaloneFullTransformationBenchmark,
+  standaloneDriveRelationshipProcessingBenchmark,
+  aspectHeavyNoopBenchmark,
+  aspectHeavyProcessChangesBenchmark,
 ]);
 
 const scenarios = new Map<string, BenchmarkScenarioDefinition>();
@@ -24,7 +40,8 @@ for (const registration of registrations) {
     );
   scenarios.set(registration.scenario.id, registration.scenario);
   for (const fixture of registration.fixtures ?? []) {
-    if (fixtures.has(fixture.descriptor.id))
+    const registeredFixture = fixtures.get(fixture.descriptor.id);
+    if (registeredFixture !== undefined && registeredFixture !== fixture)
       throw new Error(
         `Duplicate quick performance fixture: ${fixture.descriptor.id}`
       );

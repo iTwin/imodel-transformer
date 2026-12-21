@@ -5,7 +5,7 @@
 // cspell:words buddi urlps
 
 import { AccessToken, GuidString, Logger } from "@itwin/core-bentley";
-import * as assert from "node:assert";
+import assert from "node:assert";
 import { NodeCliAuthorizationClient } from "@itwin/node-cli-authorization";
 import { BackendIModelsAccess } from "@itwin/imodels-access-backend";
 import { AccessTokenAdapter } from "@itwin/imodels-access-common";
@@ -53,7 +53,10 @@ export class IModelTransformerTestAppHost {
     this._backend = new BackendIModelsAccess(
       IModelTransformerTestAppHost.iModelClient
     );
-    await IModelHost.startup({ hubAccess: this._backend });
+    await IModelHost.startup({
+      hubAccess: this._backend,
+      disableThinnedNativeInstanceWorkflow: true,
+    });
   }
 
   private static _authClient: NodeCliAuthorizationClient | undefined;

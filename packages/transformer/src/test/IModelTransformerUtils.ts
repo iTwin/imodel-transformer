@@ -61,7 +61,7 @@ import {
   ViewDefinition2d,
   withEditTxn,
 } from "@itwin/core-backend";
-import * as TestUtils from "./TestUtils";
+import * as TestUtils from "./TestUtils/index.js";
 import {
   Base64EncodedString,
   BisCodeSpec,
@@ -84,26 +84,29 @@ import {
   Placement3d,
   QueryBinder,
   QueryRowFormat,
-  SkyBoxImageProps,
   SkyBoxImageType,
   SpatialViewDefinitionProps,
   SubCategoryAppearance,
   SubjectProps,
   ViewDetails3dProps,
 } from "@itwin/core-common";
-import { IModelExporter, IModelExportHandler } from "../IModelExporter";
-import { IModelImporter, IModelImportOptions } from "../IModelImporter";
+import {
+  ExportedRelationship,
+  IModelExporter,
+  IModelExportHandler,
+} from "../IModelExporter.js";
+import { IModelImporter, IModelImportOptions } from "../IModelImporter.js";
 import {
   IModelTransformer,
   IModelTransformOptions,
   ProcessChangesOptions,
   RelationshipPropsForDelete,
-} from "../IModelTransformer";
+} from "../IModelTransformer.js";
 import {
   IModelTransformerError,
   IModelTransformerErrorScope,
-} from "../IModelTransformerError";
-import { KnownTestLocations } from "./TestUtils/KnownTestLocations";
+} from "../IModelTransformerError.js";
+import { KnownTestLocations } from "./TestUtils/KnownTestLocations.js";
 
 /** Creates an EditTxn for the given db and starts it. */
 // __PUBLISH_EXTRACT_START__ EditTxnInTransformer.create-started-edit-txn
@@ -141,7 +144,7 @@ export async function expectTransformerError(
   return error;
 }
 
-export { HubWrappers } from "./TestUtils/IModelTestUtils";
+export { HubWrappers } from "./TestUtils/IModelTestUtils.js";
 
 export class IModelTransformerTestUtils extends TestUtils.IModelTestUtils {
   protected static override get knownTestLocations(): {
@@ -728,12 +731,10 @@ export async function assertIdentityTransformation(
       }
       if (sourceElem instanceof DisplayStyle3d) {
         const styles = expectedSourceElemJsonProps.styles as
-          | DisplayStyle3dSettingsProps
-          | undefined;
+          DisplayStyle3dSettingsProps | undefined;
         if (styles?.environment?.sky) {
           const sky = styles.environment.sky;
-          if (!sky.image)
-            sky.image = { type: SkyBoxImageType.None } as SkyBoxImageProps;
+          if (!sky.image) sky.image = { type: SkyBoxImageType.None };
 
           const image = sky.image;
           if (image?.texture === Id64.invalid)
@@ -764,8 +765,7 @@ export async function assertIdentityTransformation(
 
       if (sourceElem instanceof SpatialViewDefinition) {
         const viewProps = expectedSourceElemJsonProps.viewDetails as
-          | ViewDetails3dProps
-          | undefined;
+          ViewDetails3dProps | undefined;
         if (viewProps && viewProps.acs)
           viewProps.acs = remapElem(viewProps.acs);
       }
@@ -996,12 +996,13 @@ export async function assertIdentityTransformation(
     );
     targetRelationshipsToFind.delete(relInTargetKey);
   }
-  /* eslint-enable @typescript-eslint/naming-convention */
 
   expect(targetRelationshipsToFind.size).to.equal(0);
 }
 
-export class TransformerExtensiveTestScenario extends TestUtils.ExtensiveTestScenario {
+export class TransformerExtensiveTestScenario
+  extends TestUtils.ExtensiveTestScenario
+{
   public static async prepareTargetDb(targetDb: IModelDb): Promise<void> {
     // Import desired target schemas
     const targetSchemaFileName: string = path.join(
@@ -2061,7 +2062,7 @@ export class CountingIModelImporter extends IModelImporter {
   /**
    * This property does not include implicit deletions that occur when deleting trees.
    * Consider two PhysicalObjects A and B. PhysicalObject A has a code whose scope is PhysicalObject B. When PhysicalObject B is deleted,
-   * PhysicalObject A gets deleted as a part of a cascading delete. The cascading delete is not recorded by onDeleteElement in this class.
+   * PhysicalObject A gets deleted as a part of a cascading delete. The cascading delete is not recorded by onDeleteElements in this class.
    */
   public numElementsExplicitlyDeleted: number = 0;
   public numElementAspectsInserted: number = 0;
@@ -2096,11 +2097,11 @@ export class CountingIModelImporter extends IModelImporter {
     this.numElementsUpdated++;
     await super.onUpdateElement(elementProps);
   }
-  protected override async onDeleteElement(
-    elementId: Id64String
+  protected override async onDeleteElements(
+    elementIds: ReadonlySet<Id64String>
   ): Promise<void> {
-    this.numElementsExplicitlyDeleted++;
-    await super.onDeleteElement(elementId);
+    this.numElementsExplicitlyDeleted += elementIds.size;
+    await super.onDeleteElements(elementIds);
   }
   protected override async onInsertElementAspect(
     aspectProps: ElementAspectProps
@@ -2126,11 +2127,11 @@ export class CountingIModelImporter extends IModelImporter {
     this.numRelationshipsUpdated++;
     await super.onUpdateRelationship(relationshipProps);
   }
-  protected override async onDeleteRelationship(
-    relationshipProps: RelationshipPropsForDelete
+  protected override async onDeleteRelationships(
+    relationshipProps: ReadonlyArray<RelationshipPropsForDelete>
   ): Promise<void> {
-    this.numRelationshipsDeleted++;
-    await super.onDeleteRelationship(relationshipProps);
+    this.numRelationshipsDeleted += relationshipProps.length;
+    await super.onDeleteRelationships(relationshipProps);
   }
 }
 
@@ -2207,9 +2208,13 @@ export class RecordingIModelImporter extends CountingIModelImporter {
       }
     }
   }
-  protected override async onDeleteElement(
-    elementId: Id64String
+  protected override async onDeleteElements(
+    elementIds: ReadonlySet<Id64String>
   ): Promise<void> {
+    for (const elementId of elementIds) this.insertDeleteAuditRecord(elementId);
+    await super.onDeleteElements(elementIds);
+  }
+  private insertDeleteAuditRecord(elementId: Id64String): void {
     const element: Element = this.targetDb.elements.getElement(elementId);
     if (element instanceof PhysicalElement) {
       const recordPartitionId =
@@ -2218,7 +2223,6 @@ export class RecordingIModelImporter extends CountingIModelImporter {
         this.insertAuditRecord("Delete", recordPartitionId, element);
       }
     }
-    await super.onDeleteElement(elementId); // delete element after AuditRecord is inserted
   }
   private insertAuditRecord(
     operation: string,
@@ -2383,9 +2387,12 @@ export class IModelToTextFileExporter extends IModelExportHandler {
     );
     await super.onExportElement(element, isUpdate);
   }
-  public override async onDeleteElement(elementId: Id64String): Promise<void> {
-    this.writeLine(`[Element] ${elementId}, DELETE`);
-    await super.onDeleteElement(elementId);
+  public override async onDeleteElements(
+    elementIds: ReadonlySet<Id64String>
+  ): Promise<void> {
+    for (const elementId of elementIds)
+      this.writeLine(`[Element] ${elementId}, DELETE`);
+    await super.onDeleteElements(elementIds);
   }
   public override async onExportElementUniqueAspect(
     aspect: ElementUniqueAspect,
@@ -2412,26 +2419,28 @@ export class IModelToTextFileExporter extends IModelExportHandler {
     }
     await super.onExportElementMultiAspects(aspects);
   }
-  public override async onExportRelationship(
-    relationship: Relationship,
-    isUpdate: boolean | undefined
+  public override async onExportRelationships(
+    relationships: ReadonlyArray<ExportedRelationship>
   ): Promise<void> {
     if (this._firstRelationship) {
       this.writeSeparator();
       this._firstRelationship = false;
     }
-    this.writeLine(
-      `[Relationship] ${relationship.classFullName}, ${
-        relationship.id
-      }${this.formatOperationName(isUpdate)}`
-    );
-    await super.onExportRelationship(relationship, isUpdate);
+    for (const { relationship, isUpdate } of relationships) {
+      this.writeLine(
+        `[Relationship] ${relationship.classFullName}, ${
+          relationship.id
+        }${this.formatOperationName(isUpdate)}`
+      );
+    }
+    await super.onExportRelationships(relationships);
   }
-  public override async onDeleteRelationship(
-    relInstanceId: Id64String
+  public override async onDeleteRelationships(
+    relInstanceIds: ReadonlySet<Id64String>
   ): Promise<void> {
-    this.writeLine(`[Relationship] ${relInstanceId}, DELETE`);
-    await super.onDeleteRelationship(relInstanceId);
+    for (const relInstanceId of relInstanceIds)
+      this.writeLine(`[Relationship] ${relInstanceId}, DELETE`);
+    await super.onDeleteRelationships(relInstanceIds);
   }
 }
 
@@ -2542,25 +2551,17 @@ export class ClassCounter extends IModelExportHandler {
     }
     await super.onExportElementMultiAspects(aspects);
   }
-  public override async onExportRelationship(
-    relationship: Relationship,
-    isUpdate: boolean | undefined
+  public override async onExportRelationships(
+    relationships: ReadonlyArray<ExportedRelationship>
   ): Promise<void> {
-    this.incrementClassCount(
-      this._relationshipClassCounts,
-      relationship.classFullName
-    );
-    await super.onExportRelationship(relationship, isUpdate);
+    for (const { relationship } of relationships) {
+      this.incrementClassCount(
+        this._relationshipClassCounts,
+        relationship.classFullName
+      );
+    }
+    await super.onExportRelationships(relationships);
   }
-}
-
-/** In some cases during tests, you want to modify an existing immutable database, so you need to copy it which will change the id.
- * Forcing the same id will prevent the transformer from detecting invalid provenance/provenance conflicts
- */
-export function copyDbPreserveId(sourceDb: IModelDb, pathForCopy: string) {
-  const copy = SnapshotDb.createFrom(sourceDb, pathForCopy);
-  copy["_iModelId"] = sourceDb.iModelId;
-  return copy;
 }
 
 /**
@@ -2589,7 +2590,6 @@ export async function runWithCpuProfiler<F extends () => any>(
     profileDir,
     `${profileName}${maybeNameTimePortion}${profileExtension}`
   );
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
   // implementation influenced by https://github.com/wallet77/v8-inspector-api/blob/master/src/utils.js
   const invokeFunc = async (
     thisSession: inspector.Session,

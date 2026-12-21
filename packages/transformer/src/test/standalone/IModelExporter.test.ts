@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import {
+  DefinitionModel,
   // eslint-disable-next-line @typescript-eslint/no-redeclare
   Element,
   ElementAspect,
@@ -17,19 +18,20 @@ import {
   GraphicalElement3dRepresentsElement,
   IModelDb,
   IModelJsFs,
+  Model,
   PhysicalModel,
   PhysicalObject,
   PhysicalPartition,
+  Relationship,
   SnapshotDb,
   SpatialCategory,
   Subject,
   SubjectOwnsPartitionElements,
   withEditTxn,
 } from "@itwin/core-backend";
-import { Id64, Id64String, ITwinError } from "@itwin/core-bentley";
+import { Guid, Id64, Id64String, ITwinError } from "@itwin/core-bentley";
 import {
   Code,
-  ElementAspectProps,
   ExternalSourceAspectProps,
   GeometryPartProps,
   GeometryStreamBuilder,
@@ -44,19 +46,22 @@ import * as path from "node:path";
 import {
   ChangedInstanceIds,
   ExportChangesOptions,
+  ExportedRelationship,
   ExporterInitOptions,
   IModelExporter,
   IModelExportHandler,
-} from "../../IModelExporter";
-import { ElementAspectExportCoordinator } from "../../ElementAspectExportCoordinator";
+  RelationshipEndpointFederationGuids,
+} from "../../IModelExporter.js";
+import { ElementAspectExportCoordinator } from "../../ElementAspectExportCoordinator.js";
 import {
   IModelTransformerError,
   IModelTransformerErrorScope,
-} from "../../IModelTransformerError";
-import { IModelTransformerTestUtils } from "../IModelTransformerUtils";
-import { importElementAspectTestSchema } from "../TestUtils/ElementAspectTestUtils";
-import { createBRepDataProps } from "../TestUtils/GeometryTestUtil";
-import { KnownTestLocations } from "../TestUtils/KnownTestLocations";
+} from "../../IModelTransformerError.js";
+import { IModelTransformerTestUtils } from "../IModelTransformerUtils.js";
+import { ProvenanceManager } from "../../ProvenanceManager.js";
+import { importElementAspectTestSchema } from "../TestUtils/ElementAspectTestUtils.js";
+import { createBRepDataProps } from "../TestUtils/GeometryTestUtil.js";
+import { KnownTestLocations } from "../TestUtils/KnownTestLocations.js";
 
 export async function elementAspectExportExample(
   sourceDb: IModelDb,
@@ -105,6 +110,85 @@ export function deletedElementAspectChangeExample(
   // __PUBLISH_EXTRACT_END__
 }
 
+async function createBulkRelationshipTestData(fileName: string): Promise<{
+  sourceDb: SnapshotDb;
+  relClassFullName: string;
+  relId: Id64String;
+  sourceElemId: Id64String;
+  targetElemId: Id64String;
+}> {
+  const sourceDbPath = IModelTransformerTestUtils.prepareOutputFile(
+    "IModelExporter",
+    fileName
+  );
+  const sourceDb = SnapshotDb.createEmpty(sourceDbPath, {
+    rootSubject: { name: "bulk-relationship-hydration" },
+  });
+  const relSchemaPath = IModelTransformerTestUtils.prepareOutputFile(
+    "IModelExporter",
+    "BulkRelHydrationSchema.ecschema.xml"
+  );
+  IModelJsFs.writeFileSync(
+    relSchemaPath,
+    `<?xml version="1.0" encoding="UTF-8"?>
+    <ECSchema schemaName="BulkRelHydration" alias="brh" version="01.00" xmlns="http://www.bentley.com/schemas/Bentley.ECXML.3.1">
+      <ECSchemaReference name="BisCore" version="01.00" alias="bis"/>
+      <ECRelationshipClass typeName="RelWithProps" strength="referencing" modifier="None">
+        <BaseClass>bis:ElementRefersToElements</BaseClass>
+        <ECProperty propertyName="myString" typeName="string"/>
+        <ECProperty propertyName="myDouble" typeName="double"/>
+        <Source multiplicity="(0..*)" roleLabel="refers to" polymorphic="true">
+          <Class class="bis:Element"/>
+        </Source>
+        <Target multiplicity="(0..*)" roleLabel="is referenced by" polymorphic="true">
+          <Class class="bis:Element"/>
+        </Target>
+      </ECRelationshipClass>
+    </ECSchema>`
+  );
+  await sourceDb.importSchemas([relSchemaPath]);
+
+  const relClassFullName = "BulkRelHydration:RelWithProps";
+  const { relId, sourceElemId, targetElemId } = withEditTxn(
+    sourceDb,
+    "insert elements and relationship",
+    (txn) => {
+      const categoryId = SpatialCategory.insert(
+        txn,
+        IModel.dictionaryId,
+        "SpatialCategory",
+        new SubCategoryAppearance()
+      );
+      const modelId = PhysicalModel.insert(
+        txn,
+        IModel.rootSubjectId,
+        "PhysicalModel"
+      );
+      const physicalObjectProps: PhysicalElementProps = {
+        classFullName: PhysicalObject.classFullName,
+        model: modelId,
+        category: categoryId,
+        code: Code.createEmpty(),
+      };
+      const insertedSourceElemId = txn.insertElement(physicalObjectProps);
+      const insertedTargetElemId = txn.insertElement(physicalObjectProps);
+      const insertedRelId = txn.insertRelationship({
+        classFullName: relClassFullName,
+        sourceId: insertedSourceElemId,
+        targetId: insertedTargetElemId,
+        myString: "hello",
+        myDouble: 3.14,
+      } as RelationshipProps);
+      return {
+        relId: insertedRelId,
+        sourceElemId: insertedSourceElemId,
+        targetElemId: insertedTargetElemId,
+      };
+    }
+  );
+  return { sourceDb, relClassFullName, relId, sourceElemId, targetElemId };
+}
+
 describe("IModelExporter", () => {
   const outputDir = path.join(KnownTestLocations.outputDir, "IModelExporter");
 
@@ -114,6 +198,58 @@ describe("IModelExporter", () => {
     }
     if (!IModelJsFs.existsSync(outputDir)) {
       IModelJsFs.mkdirSync(outputDir);
+    }
+  });
+
+  it("exports definition sub-models before other sub-models, each in id order", async () => {
+    const sourceDb = SnapshotDb.createEmpty(
+      IModelTransformerTestUtils.prepareOutputFile(
+        "IModelExporter",
+        "SubModelOrder.bim"
+      ),
+      { rootSubject: { name: "SubModelOrder" } }
+    );
+    try {
+      // Interleave ids so id order alone would put physical models first.
+      const [physicalA, definitionA, physicalB, definitionB] = withEditTxn(
+        sourceDb,
+        "insert interleaved models",
+        (txn) => [
+          PhysicalModel.insert(txn, IModel.rootSubjectId, "PhysicalA"),
+          DefinitionModel.insert(txn, IModel.rootSubjectId, "DefinitionA"),
+          PhysicalModel.insert(txn, IModel.rootSubjectId, "PhysicalB"),
+          DefinitionModel.insert(txn, IModel.rootSubjectId, "DefinitionB"),
+        ]
+      );
+      const exportedModelIds: Id64String[] = [];
+      const exporter = new IModelExporter(sourceDb);
+      exporter.registerHandler(
+        new (class extends IModelExportHandler {
+          public override async onExportModel(model: Model): Promise<void> {
+            exportedModelIds.push(model.id);
+          }
+        })()
+      );
+      await exporter.exportModel(IModel.repositoryModelId);
+
+      const byId = (a: Id64String, b: Id64String) =>
+        BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
+      const definitionModelIds = [
+        IModel.dictionaryId,
+        definitionA,
+        definitionB,
+      ].sort(byId);
+      const otherModelIds = exportedModelIds
+        .slice(1)
+        .filter((id) => !definitionModelIds.includes(id));
+      expect(otherModelIds).to.include.members([physicalA, physicalB]);
+      expect(exportedModelIds).to.deep.equal([
+        IModel.repositoryModelId,
+        ...definitionModelIds,
+        ...[...otherModelIds].sort(byId),
+      ]);
+    } finally {
+      sourceDb.close();
     }
   });
 
@@ -214,15 +350,22 @@ describe("IModelExporter", () => {
   it("processes explicit aspect owner sets in bounded groups", async () => {
     const preparedOwnerBatchSizes: number[] = [];
     const exportedOwnerBatchSizes: number[] = [];
+    const steps: string[] = [];
     const coordinator = new ElementAspectExportCoordinator(
       1_000,
       () => new Set<string>(),
       async (ownerBatch) => {
         exportedOwnerBatchSizes.push(ownerBatch.size);
+        steps.push(`export ${ownerBatch.size}`);
       }
     );
     coordinator.setPreparation(async (_excludedClasses, ownerBatch) => {
       preparedOwnerBatchSizes.push(ownerBatch.size);
+      steps.push(`prepare ${ownerBatch.size}`);
+      return async (exported) => {
+        steps.push(`complete ${ownerBatch.size}`);
+        expect(exported).to.equal(true);
+      };
     });
     const ownerIds = new Set<Id64String>();
     for (let index = 0; index < 2_001; index++) {
@@ -233,11 +376,39 @@ describe("IModelExporter", () => {
 
     expect(preparedOwnerBatchSizes).to.deep.equal([1_000, 1_000, 1]);
     expect(exportedOwnerBatchSizes).to.deep.equal([1_000, 1_000, 1]);
+    expect(steps.slice(-3)).to.deep.equal([
+      "prepare 1",
+      "export 1",
+      "complete 1",
+    ]);
+    expect(steps.filter((step) => step.startsWith("complete"))).to.have.length(
+      3
+    );
   });
 
-  it("deduplicates owners across scope batches and resets at outer scope boundaries", async () => {
+  it("completes a failed owner group as not exported and rethrows its error", async () => {
+    const completions: boolean[] = [];
+    const coordinator = new ElementAspectExportCoordinator(
+      1_000,
+      () => new Set<string>(),
+      async () => {
+        throw new Error("aspect export failed");
+      }
+    );
+    coordinator.setPreparation(async () => async (exported) => {
+      completions.push(exported);
+    });
+
+    await expect(
+      coordinator.exportOwners(new Set([Id64.fromLocalAndBriefcaseIds(1, 0)]))
+    ).rejects.toThrow("aspect export failed");
+    expect(completions).to.deep.equal([false]);
+  });
+
+  it("deduplicates out-of-order owners across scope batches and resets at outer scope boundaries", async () => {
     const ownerA = Id64.fromLocalAndBriefcaseIds(1, 0);
     const ownerB = Id64.fromLocalAndBriefcaseIds(2, 0);
+    const ownerC = Id64.fromLocalAndBriefcaseIds(3, 0);
     const exportedOwners: Id64String[] = [];
     let cacheResetCount = 0;
     const coordinator = new ElementAspectExportCoordinator(
@@ -250,19 +421,24 @@ describe("IModelExporter", () => {
     );
 
     coordinator.begin(1);
-    await coordinator.addAcceptedOwner(ownerA);
+    await coordinator.runHandlerCallback(async () =>
+      coordinator.addAcceptedOwner(ownerA)
+    );
     coordinator.begin();
     await coordinator.addAcceptedOwner(ownerB);
     await coordinator.addAcceptedOwner(ownerA);
+    await coordinator.exportOwners(new Set([ownerC]));
+    await coordinator.addAcceptedOwner(ownerC);
+    await coordinator.exportOwners(new Set([ownerA, ownerC]));
     await coordinator.end();
     await coordinator.end();
-    expect(exportedOwners).to.deep.equal([ownerA, ownerB]);
+    expect(exportedOwners).to.deep.equal([ownerA, ownerB, ownerC]);
     expect(cacheResetCount).to.equal(1);
 
     coordinator.begin(1);
     await coordinator.addAcceptedOwner(ownerA);
     await coordinator.end();
-    expect(exportedOwners).to.deep.equal([ownerA, ownerB, ownerA]);
+    expect(exportedOwners).to.deep.equal([ownerA, ownerB, ownerC, ownerA]);
     expect(cacheResetCount).to.equal(2);
 
     await coordinator.exportOwners(new Set([ownerA]));
@@ -270,10 +446,145 @@ describe("IModelExporter", () => {
     expect(exportedOwners).to.deep.equal([
       ownerA,
       ownerB,
+      ownerC,
       ownerA,
       ownerA,
       ownerA,
     ]);
+  });
+
+  it("does not remember owners accepted outside handler callbacks", async () => {
+    const ownerIds = [1, 2, 3].map((localId) =>
+      Id64.fromLocalAndBriefcaseIds(localId, 0)
+    );
+    const exportedOwners: Id64String[] = [];
+    const coordinator = new ElementAspectExportCoordinator(
+      1,
+      () => new Set<string>(),
+      async (ownerBatch) => {
+        exportedOwners.push(...ownerBatch);
+      }
+    );
+    const outOfOrderOwnerIds: ReadonlySet<Id64String> =
+      coordinator["_outOfOrderOwnerIds"];
+
+    coordinator.begin();
+    for (const ownerId of ownerIds) {
+      await coordinator.addAcceptedOwner(ownerId);
+      await coordinator.addAcceptedOwner(ownerId);
+    }
+    expect(outOfOrderOwnerIds.size).to.equal(0);
+    await coordinator.end();
+
+    expect(exportedOwners).to.deep.equal(
+      ownerIds.flatMap((ownerId) => [ownerId, ownerId])
+    );
+  });
+
+  it("restores handler callback state when a callback fails", async () => {
+    const ownerA = Id64.fromLocalAndBriefcaseIds(1, 0);
+    const ownerB = Id64.fromLocalAndBriefcaseIds(2, 0);
+    const coordinator = new ElementAspectExportCoordinator(
+      10,
+      () => new Set<string>(),
+      async () => {}
+    );
+    const outOfOrderOwnerIds: ReadonlySet<Id64String> =
+      coordinator["_outOfOrderOwnerIds"];
+
+    coordinator.begin();
+    await expect(
+      coordinator.runHandlerCallback(async () => {
+        await coordinator.addAcceptedOwner(ownerA);
+        throw new Error("callback failed");
+      })
+    ).rejects.toThrow("callback failed");
+    await coordinator.addAcceptedOwner(ownerB);
+    expect([...outOfOrderOwnerIds]).to.deep.equal([ownerA]);
+    coordinator.abort();
+    expect(outOfOrderOwnerIds.size).to.equal(0);
+  });
+
+  it("exports aspects once for an owner that a handler exports before the traversal reaches it", async () => {
+    const sourceDbPath = IModelTransformerTestUtils.prepareOutputFile(
+      "IModelExporter",
+      "OutOfOrderAspectOwner.bim"
+    );
+    const sourceDb = SnapshotDb.createEmpty(sourceDbPath, {
+      rootSubject: { name: "OutOfOrderAspectOwner" },
+    });
+    try {
+      await importElementAspectTestSchema(sourceDb);
+      const [requiringId, requiredId] = withEditTxn(
+        sourceDb,
+        "insert aspect owners",
+        (txn) => {
+          const firstId = Subject.insert(
+            txn,
+            IModel.rootSubjectId,
+            "Requiring"
+          );
+          const secondId = Subject.insert(
+            txn,
+            IModel.rootSubjectId,
+            "Required"
+          );
+          txn.insertAspect({
+            classFullName: "ExporterAspectTest:UniqueAspect",
+            element: new ElementOwnsUniqueAspect(secondId),
+          });
+          txn.insertAspect({
+            classFullName: "ExporterAspectTest:MultiAspectA",
+            element: { id: secondId },
+          });
+          return [firstId, secondId];
+        }
+      );
+
+      const exporter = new IModelExporter(sourceDb);
+      const elementExportOrder: Id64String[] = [];
+      const uniqueAspectOwners: Id64String[] = [];
+      const multiAspectOwners: Id64String[] = [];
+      class Handler extends IModelExportHandler {
+        public override async onExportElement(element: Element) {
+          if (element.id === requiringId)
+            await exporter.exportElement(requiredId);
+          elementExportOrder.push(element.id);
+        }
+        public override async onExportElementUniqueAspect(
+          aspect: ElementUniqueAspect
+        ) {
+          if (aspect.classFullName === "ExporterAspectTest:UniqueAspect")
+            uniqueAspectOwners.push(aspect.element.id);
+        }
+        public override async onExportElementMultiAspects(
+          aspects: ElementMultiAspect[]
+        ) {
+          for (const aspect of aspects) {
+            if (aspect.classFullName === "ExporterAspectTest:MultiAspectA")
+              multiAspectOwners.push(aspect.element.id);
+          }
+        }
+      }
+      exporter.registerHandler(new Handler());
+
+      // Single-owner batches flush the early export before the traversal reaches the owner again.
+      const coordinator = exporter.elementAspectExportCoordinator;
+      coordinator.begin(1);
+      await exporter.exportAll();
+      await coordinator.end();
+
+      expect(elementExportOrder.indexOf(requiredId)).to.be.lessThan(
+        elementExportOrder.indexOf(requiringId)
+      );
+      expect(
+        elementExportOrder.filter((id) => id === requiredId)
+      ).to.have.length(2);
+      expect(uniqueAspectOwners).to.deep.equal([requiredId]);
+      expect(multiAspectOwners).to.deep.equal([requiredId]);
+    } finally {
+      sourceDb.close();
+    }
   });
 
   it("rebuilds unchanged unique aspects for changed owners", async () => {
@@ -291,7 +602,7 @@ describe("IModelExporter", () => {
         txn.insertAspect({
           classFullName: "ExporterAspectTest:UniqueAspect",
           element: new ElementOwnsUniqueAspect(id),
-        } as ElementAspectProps);
+        });
         return id;
       });
       const exporter = new IModelExporter(sourceDb);
@@ -712,6 +1023,42 @@ describe("IModelExporter", () => {
     expect(exporter.exportHookCalled).to.be.true;
   });
 
+  it("reports all source element deletions through one batch callback", async () => {
+    const sourceDb = {
+      changeset: { id: "" },
+      isBriefcaseDb: () => true,
+    } as unknown as IModelDb;
+    const changedInstanceIds = new ChangedInstanceIds(sourceDb);
+    changedInstanceIds.element.deleteIds.add("0x11");
+    changedInstanceIds.element.deleteIds.add("0x12");
+
+    class TestExporter extends IModelExporter {
+      public override async exportCodeSpecs(): Promise<void> {}
+      public override async exportFonts(): Promise<void> {}
+      public override async exportModel(): Promise<void> {}
+      public override async exportChildElements(): Promise<void> {}
+      public override async exportModelContents(): Promise<void> {}
+      public override async exportSubModels(): Promise<void> {}
+      public override async exportRelationships(): Promise<void> {}
+    }
+    class Handler extends IModelExportHandler {
+      public batches: ReadonlySet<Id64String>[] = [];
+
+      public override async onDeleteElements(
+        elementIds: ReadonlySet<Id64String>
+      ): Promise<void> {
+        this.batches.push(new Set(elementIds));
+      }
+    }
+
+    const handler = new Handler();
+    const exporter = new TestExporter(sourceDb);
+    exporter.registerHandler(handler);
+    await exporter.exportChanges({ changedInstanceIds });
+
+    expect(handler.batches).to.deep.equal([new Set(["0x11", "0x12"])]);
+  });
+
   it("export element with brep geometry", async () => {
     const sourceDbPath = IModelTransformerTestUtils.prepareOutputFile(
       "IModelExporter",
@@ -886,6 +1233,561 @@ describe("IModelExporter", () => {
       ).to.be.equal(0);
 
       sourceDb.close();
+    });
+
+    it("exports hydrated relationship instances identical to getInstance, with endpoint fedguids passed to the handler", async () => {
+      const { sourceDb, relClassFullName, relId, sourceElemId, targetElemId } =
+        await createBulkRelationshipTestData("BulkRelationshipHydration.bim");
+      try {
+        const exporter = new IModelExporter(sourceDb);
+        const exported: ExportedRelationship[] = [];
+        class CaptureHandler extends IModelExportHandler {
+          public override async onExportRelationships(
+            relationships: ReadonlyArray<ExportedRelationship>
+          ): Promise<void> {
+            exported.push(...relationships);
+          }
+        }
+        exporter.registerHandler(new CaptureHandler());
+        await exporter.exportRelationships(
+          ElementRefersToElements.classFullName
+        );
+
+        expect(exported.length).to.equal(1);
+        const { relationship, isUpdate, endpointFedGuids } = exported[0];
+        expect(isUpdate).to.equal(undefined);
+
+        // the bulk-hydrated instance must match what relationships.getInstance would produce
+        const viaGetInstance = sourceDb.relationships.getInstance(
+          relClassFullName,
+          relId
+        );
+        expect(relationship.toJSON()).to.deep.equal(viaGetInstance.toJSON());
+        expect(relationship.classFullName).to.equal(relClassFullName);
+        expect((relationship as any).myString).to.equal("hello");
+        expect((relationship as any).myDouble).to.equal(3.14);
+
+        // endpoint fedguids captured by the bulk query and passed to the handler must match per-element lookups
+        assert(endpointFedGuids?.source !== undefined);
+        assert(endpointFedGuids.target !== undefined);
+        expect(endpointFedGuids.source).to.equal(
+          sourceDb.elements.getFederationGuidFromId(sourceElemId)
+        );
+        expect(endpointFedGuids.target).to.equal(
+          sourceDb.elements.getFederationGuidFromId(targetElemId)
+        );
+      } finally {
+        sourceDb.close();
+      }
+    });
+
+    it("passes endpoint fedguids through targeted and changeset relationship exports", async () => {
+      const { sourceDb, relClassFullName, relId, sourceElemId, targetElemId } =
+        await createBulkRelationshipTestData("BulkRelationshipPaths.bim");
+      try {
+        const viaGetInstance = sourceDb.relationships.getInstance(
+          relClassFullName,
+          relId
+        );
+        const directExporter = new IModelExporter(sourceDb);
+        let directRelationship: Relationship | undefined;
+        let directEndpointFedGuids:
+          RelationshipEndpointFederationGuids | undefined;
+        directExporter.registerHandler(
+          new (class extends IModelExportHandler {
+            public override async onExportRelationships(
+              relationships: ReadonlyArray<ExportedRelationship>
+            ): Promise<void> {
+              directRelationship = relationships[0].relationship;
+              directEndpointFedGuids = relationships[0].endpointFedGuids;
+            }
+          })()
+        );
+        const getInstance = vi.spyOn(sourceDb.relationships, "getInstance");
+        await directExporter.exportRelationship(relClassFullName, relId);
+        expect(getInstance).not.toHaveBeenCalled();
+        getInstance.mockRestore();
+
+        expect(directRelationship?.toJSON()).to.deep.equal(
+          viaGetInstance.toJSON()
+        );
+        expect(directEndpointFedGuids?.source).to.equal(
+          sourceDb.elements.getFederationGuidFromId(sourceElemId)
+        );
+        expect(directEndpointFedGuids?.target).to.equal(
+          sourceDb.elements.getFederationGuidFromId(targetElemId)
+        );
+
+        const changedExporter = new IModelExporter(sourceDb);
+        const changed = new ChangedInstanceIds(sourceDb);
+        changed.relationship.insertIds.add(relId);
+        changedExporter["_sourceDbChanges"] = changed;
+        changedExporter.registerHandler(
+          new (class extends IModelExportHandler {})()
+        );
+        const changedQueryReader = vi.spyOn(sourceDb, "createQueryReader");
+        await changedExporter.exportRelationships(
+          ElementRefersToElements.classFullName
+        );
+        expect(changedQueryReader.mock.calls[0][0]).toContain(
+          "INNER JOIN IdSet(:changedRelationshipIds)"
+        );
+        changedQueryReader.mockRestore();
+
+        class HookExporter extends IModelExporter {
+          public hookCalls = 0;
+
+          protected override async exportRelationshipInstances(
+            relationships: ReadonlyArray<ExportedRelationship>
+          ): Promise<void> {
+            this.hookCalls++;
+            await super.exportRelationshipInstances(relationships);
+          }
+        }
+        const hookExporter = new HookExporter(sourceDb);
+        hookExporter.registerHandler(
+          new (class extends IModelExportHandler {})()
+        );
+        await hookExporter.exportRelationships(
+          ElementRefersToElements.classFullName
+        );
+        await hookExporter.exportRelationship(relClassFullName, relId);
+        expect(hookExporter.hookCalls).to.equal(2);
+      } finally {
+        sourceDb.close();
+      }
+    });
+
+    it("passes endpoint FederationGuids without a value for endpoints that have none", async () => {
+      const sourceDb = SnapshotDb.createEmpty(
+        IModelTransformerTestUtils.prepareOutputFile(
+          "IModelExporter",
+          "RelationshipEndpointWithoutFedGuid.bim"
+        ),
+        { rootSubject: { name: "relationship-endpoint-without-fedguid" } }
+      );
+      try {
+        const { relId, sourceFedGuid } = withEditTxn(
+          sourceDb,
+          "insert elements and relationship",
+          (txn) => {
+            const categoryId = SpatialCategory.insert(
+              txn,
+              IModel.dictionaryId,
+              "SpatialCategory",
+              new SubCategoryAppearance()
+            );
+            const modelId = PhysicalModel.insert(
+              txn,
+              IModel.rootSubjectId,
+              "PhysicalModel"
+            );
+            const physicalObjectProps: PhysicalElementProps = {
+              classFullName: PhysicalObject.classFullName,
+              model: modelId,
+              category: categoryId,
+              code: Code.createEmpty(),
+            };
+            const withGuid = txn.insertElement(physicalObjectProps);
+            const withoutGuid = txn.insertElement({
+              ...physicalObjectProps,
+              federationGuid: Guid.empty,
+            });
+            return {
+              relId: txn.insertRelationship({
+                classFullName:
+                  GraphicalElement3dRepresentsElement.classFullName,
+                sourceId: withGuid,
+                targetId: withoutGuid,
+              }),
+              sourceFedGuid:
+                sourceDb.elements.getFederationGuidFromId(withGuid),
+            };
+          }
+        );
+        assert(sourceFedGuid !== undefined);
+
+        const received: Array<RelationshipEndpointFederationGuids | undefined> =
+          [];
+        const exporter = new IModelExporter(sourceDb);
+        exporter.registerHandler(
+          new (class extends IModelExportHandler {
+            public override async onExportRelationships(
+              relationships: ReadonlyArray<ExportedRelationship>
+            ): Promise<void> {
+              for (const { endpointFedGuids } of relationships)
+                received.push(endpointFedGuids);
+            }
+          })()
+        );
+        await exporter.exportRelationships(
+          ElementRefersToElements.classFullName
+        );
+        await exporter.exportRelationship(
+          GraphicalElement3dRepresentsElement.classFullName,
+          relId
+        );
+
+        // Both the bulk and targeted paths supply the object, so the transformer doesn't look up the missing endpoint.
+        expect(received).to.have.length(2);
+        for (const endpointFedGuids of received) {
+          assert(endpointFedGuids !== undefined);
+          expect(endpointFedGuids.source).to.equal(sourceFedGuid);
+          expect(endpointFedGuids.target).to.be.undefined;
+        }
+      } finally {
+        sourceDb.close();
+      }
+    });
+
+    it("uses keyset pagination for large relationship exports", async () => {
+      const sourceDbPath = IModelTransformerTestUtils.prepareOutputFile(
+        "IModelExporter",
+        "KeysetRelationshipPagination.bim"
+      );
+      const sourceDb = SnapshotDb.createEmpty(sourceDbPath, {
+        rootSubject: { name: "keyset-relationship-pagination" },
+      });
+      try {
+        const { sourceId, targetId } = withEditTxn(
+          sourceDb,
+          "insert relationships for keyset pagination",
+          (txn) => {
+            const categoryId = SpatialCategory.insert(
+              txn,
+              IModel.dictionaryId,
+              "KeysetCategory",
+              new SubCategoryAppearance()
+            );
+            const modelId = PhysicalModel.insert(
+              txn,
+              IModel.rootSubjectId,
+              "KeysetModel"
+            );
+            const physicalObjectProps: PhysicalElementProps = {
+              classFullName: PhysicalObject.classFullName,
+              model: modelId,
+              category: categoryId,
+              code: Code.createEmpty(),
+            };
+            return {
+              sourceId: txn.insertElement(physicalObjectProps),
+              targetId: txn.insertElement(physicalObjectProps),
+            };
+          }
+        );
+        withEditTxn(sourceDb, "insert 2001 relationships", (txn) => {
+          for (let index = 0; index < 2001; index++) {
+            txn.insertRelationship({
+              classFullName: GraphicalElement3dRepresentsElement.classFullName,
+              sourceId,
+              targetId,
+            });
+          }
+        });
+
+        const createQueryReader = vi.spyOn(sourceDb, "createQueryReader");
+        const exportedRelationshipIds = new Set<Id64String>();
+        const batchSizes: number[] = [];
+        const exporter = new IModelExporter(sourceDb);
+        exporter.registerHandler(
+          new (class extends IModelExportHandler {
+            public override async onExportRelationships(
+              relationships: ReadonlyArray<ExportedRelationship>
+            ): Promise<void> {
+              batchSizes.push(relationships.length);
+              for (const { relationship } of relationships)
+                exportedRelationshipIds.add(relationship.id);
+            }
+          })()
+        );
+
+        await exporter.exportRelationships(
+          GraphicalElement3dRepresentsElement.classFullName
+        );
+
+        expect(exportedRelationshipIds).to.have.lengthOf(2001);
+        expect(batchSizes).to.deep.equal([1000, 1000, 1]);
+        expect(createQueryReader).toHaveBeenCalledTimes(3);
+        expect(createQueryReader.mock.calls[0][0]).not.toContain(
+          ":lastRelationshipId"
+        );
+        expect(createQueryReader.mock.calls[1][0]).toContain(
+          "r.ECInstanceId > :lastRelationshipId"
+        );
+        expect(createQueryReader.mock.calls[0][2]?.limit).to.deep.equal({
+          count: 1000,
+        });
+        expect(createQueryReader.mock.calls[1][2]?.limit).to.deep.equal({
+          count: 1000,
+        });
+        expect(createQueryReader.mock.calls[2][0]).toContain(
+          "r.ECInstanceId > :lastRelationshipId"
+        );
+        expect(createQueryReader.mock.calls[2][2]?.limit).to.deep.equal({
+          count: 1000,
+        });
+      } finally {
+        sourceDb.close();
+      }
+    });
+
+    it("skips the relationship query when changes contain only deletes", async () => {
+      const sourceDbPath = IModelTransformerTestUtils.prepareOutputFile(
+        "IModelExporter",
+        "DeletedRelationshipsOnly.bim"
+      );
+      const sourceDb = SnapshotDb.createEmpty(sourceDbPath, {
+        rootSubject: { name: "deleted-relationships-only" },
+      });
+      try {
+        const exporter = new IModelExporter(sourceDb);
+        const changes = new ChangedInstanceIds(sourceDb);
+        changes.relationship.deleteIds.add("0x123");
+        exporter["_sourceDbChanges"] = changes;
+        const createQueryReader = vi.spyOn(sourceDb, "createQueryReader");
+
+        await exporter.exportRelationships(
+          ElementRefersToElements.classFullName
+        );
+
+        expect(createQueryReader).not.toHaveBeenCalled();
+      } finally {
+        sourceDb.close();
+      }
+    });
+
+    it("still excludes relationship classes on the bulk export path", async () => {
+      const sourceDbPath = IModelTransformerTestUtils.prepareOutputFile(
+        "IModelExporter",
+        "BulkRelationshipExclusion.bim"
+      );
+      const sourceDb = SnapshotDb.createEmpty(sourceDbPath, {
+        rootSubject: { name: "bulk-relationship-exclusion" },
+      });
+
+      withEditTxn(sourceDb, "insert elements and relationships", (txn) => {
+        const categoryId = SpatialCategory.insert(
+          txn,
+          IModel.dictionaryId,
+          "SpatialCategory",
+          new SubCategoryAppearance()
+        );
+        const modelId = PhysicalModel.insert(
+          txn,
+          IModel.rootSubjectId,
+          "PhysicalModel"
+        );
+        const physicalObjectProps: PhysicalElementProps = {
+          classFullName: PhysicalObject.classFullName,
+          model: modelId,
+          category: categoryId,
+          code: Code.createEmpty(),
+        };
+        const obj1 = txn.insertElement(physicalObjectProps);
+        const obj2 = txn.insertElement(physicalObjectProps);
+        txn.insertRelationship({
+          classFullName: GraphicalElement3dRepresentsElement.classFullName,
+          sourceId: obj1,
+          targetId: obj2,
+        });
+      });
+
+      const exporter = new IModelExporter(sourceDb);
+      const exportedClassNames: string[] = [];
+      class CaptureHandler extends IModelExportHandler {
+        public override async onExportRelationships(
+          relationships: ReadonlyArray<ExportedRelationship>
+        ): Promise<void> {
+          for (const { relationship } of relationships)
+            exportedClassNames.push(relationship.classFullName);
+        }
+      }
+      exporter.registerHandler(new CaptureHandler());
+      exporter.excludeRelationshipClass(
+        GraphicalElement3dRepresentsElement.classFullName
+      );
+      await exporter.exportRelationships(ElementRefersToElements.classFullName);
+
+      expect(exportedClassNames).to.deep.equal([]);
+
+      sourceDb.close();
+    });
+
+    it("passes only relationships accepted by the handler to onExportRelationships", async () => {
+      const sourceDbPath = IModelTransformerTestUtils.prepareOutputFile(
+        "IModelExporter",
+        "RelationshipInstanceFiltering.bim"
+      );
+      const sourceDb = SnapshotDb.createEmpty(sourceDbPath, {
+        rootSubject: { name: "relationship-instance-filtering" },
+      });
+
+      const relIds = withEditTxn(
+        sourceDb,
+        "insert elements and relationships",
+        (txn) => {
+          const categoryId = SpatialCategory.insert(
+            txn,
+            IModel.dictionaryId,
+            "SpatialCategory",
+            new SubCategoryAppearance()
+          );
+          const modelId = PhysicalModel.insert(
+            txn,
+            IModel.rootSubjectId,
+            "PhysicalModel"
+          );
+          const physicalObjectProps: PhysicalElementProps = {
+            classFullName: PhysicalObject.classFullName,
+            model: modelId,
+            category: categoryId,
+            code: Code.createEmpty(),
+          };
+          const sourceId = txn.insertElement(physicalObjectProps);
+          return [1, 2, 3].map(() =>
+            txn.insertRelationship({
+              classFullName: GraphicalElement3dRepresentsElement.classFullName,
+              sourceId,
+              targetId: txn.insertElement(physicalObjectProps),
+            })
+          );
+        }
+      );
+      const rejectedRelId = relIds[1];
+
+      try {
+        const exportedBatches: Id64String[][] = [];
+        class FilteringHandler extends IModelExportHandler {
+          public constructor(
+            private readonly _accept: (id: string) => boolean
+          ) {
+            super();
+          }
+          public override async shouldExportRelationship(
+            relationship: Relationship
+          ): Promise<boolean> {
+            return this._accept(relationship.id);
+          }
+          public override async onExportRelationships(
+            relationships: ReadonlyArray<ExportedRelationship>
+          ): Promise<void> {
+            exportedBatches.push(
+              relationships.map(({ relationship }) => relationship.id)
+            );
+          }
+        }
+
+        const exporter = new IModelExporter(sourceDb);
+        exporter.registerHandler(
+          new FilteringHandler((id) => id !== rejectedRelId)
+        );
+        await exporter.exportRelationships(
+          ElementRefersToElements.classFullName
+        );
+        expect(exportedBatches).to.deep.equal([
+          relIds.filter((id) => id !== rejectedRelId),
+        ]);
+
+        exportedBatches.length = 0;
+        const rejectAllExporter = new IModelExporter(sourceDb);
+        rejectAllExporter.registerHandler(new FilteringHandler(() => false));
+        await rejectAllExporter.exportRelationships(
+          ElementRefersToElements.classFullName
+        );
+        expect(exportedBatches).to.be.empty;
+      } finally {
+        sourceDb.close();
+      }
+    });
+
+    it("produces identical relationship provenance with and without known endpoints", async () => {
+      const dbPath = IModelTransformerTestUtils.prepareOutputFile(
+        "IModelExporter",
+        "RelProvenanceKnownEndpoints.bim"
+      );
+      const db = SnapshotDb.createEmpty(dbPath, {
+        rootSubject: { name: "rel-provenance-known-endpoints" },
+      });
+
+      const { relId, sourceElemId } = withEditTxn(
+        db,
+        "insert elements and relationship",
+        (txn) => {
+          const categoryId = SpatialCategory.insert(
+            txn,
+            IModel.dictionaryId,
+            "SpatialCategory",
+            new SubCategoryAppearance()
+          );
+          const modelId = PhysicalModel.insert(
+            txn,
+            IModel.rootSubjectId,
+            "PhysicalModel"
+          );
+          const physicalObjectProps: PhysicalElementProps = {
+            classFullName: PhysicalObject.classFullName,
+            model: modelId,
+            category: categoryId,
+            code: Code.createEmpty(),
+          };
+          const obj1 = txn.insertElement(physicalObjectProps);
+          const obj2 = txn.insertElement(physicalObjectProps);
+          const insertedRelId = txn.insertRelationship({
+            classFullName: GraphicalElement3dRepresentsElement.classFullName,
+            sourceId: obj1,
+            targetId: obj2,
+          });
+          return { relId: insertedRelId, sourceElemId: obj1 };
+        }
+      );
+
+      for (const isReverseSynchronization of [false, true]) {
+        for (const forceOldRelationshipProvenanceMethod of [false, true]) {
+          const baseArgs = {
+            sourceDb: db,
+            targetDb: db,
+            isReverseSynchronization,
+            targetScopeElementId: IModel.rootSubjectId,
+            forceOldRelationshipProvenanceMethod,
+          };
+          const viaQuery =
+            await ProvenanceManager.initRelationshipProvenanceOptions(
+              relId,
+              relId,
+              baseArgs
+            );
+          const viaKnownEndpoints =
+            await ProvenanceManager.initRelationshipProvenanceOptions(
+              relId,
+              relId,
+              {
+                ...baseArgs,
+                knownEndpoints: {
+                  sourceRelSourceElementId: sourceElemId,
+                  targetRelSourceElementId: sourceElemId,
+                },
+              }
+            );
+          expect(viaKnownEndpoints).to.deep.equal(viaQuery);
+
+          // when only the irrelevant endpoint is known, it must fall back to the query
+          const viaIrrelevantEndpoint =
+            await ProvenanceManager.initRelationshipProvenanceOptions(
+              relId,
+              relId,
+              {
+                ...baseArgs,
+                knownEndpoints: isReverseSynchronization
+                  ? { targetRelSourceElementId: sourceElemId }
+                  : { sourceRelSourceElementId: sourceElemId },
+              }
+            );
+          expect(viaIrrelevantEndpoint).to.deep.equal(viaQuery);
+        }
+      }
+
+      db.close();
     });
   });
 });

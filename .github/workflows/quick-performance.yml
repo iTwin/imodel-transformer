@@ -11,6 +11,7 @@ on:
         options:
           - incremental-synchronization
           - changeset-scanning
+          - schema-processing
       scenario_override:
         description: Optional scenario id override for feature branches
         required: false
@@ -47,7 +48,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build transformer
-        run: pnpm --dir packages/transformer build:cjs
+        run: pnpm --dir packages/transformer build:esm
 
       - name: Validate quick harness
         run: |

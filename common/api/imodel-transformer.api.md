@@ -5,10 +5,12 @@
 ```ts
 
 import { BriefcaseDb } from '@itwin/core-backend';
+import { BulkDeleteElementsStatus } from '@itwin/core-backend';
 import { ChangeInstance } from '@itwin/core-backend';
 import { ChangesetFileProps } from '@itwin/core-common';
 import { ChangesetIndexAndId } from '@itwin/core-common';
 import { CodeSpec } from '@itwin/core-common';
+import { DbResult } from '@itwin/core-bentley';
 import * as ECSchemaMetaData from '@itwin/ecschema-metadata';
 import { EditTxn } from '@itwin/core-backend';
 import { Element as Element_2 } from '@itwin/core-backend';
@@ -19,11 +21,12 @@ import { ElementProps } from '@itwin/core-common';
 import { ElementUniqueAspect } from '@itwin/core-backend';
 import { Entity } from '@itwin/core-backend';
 import { EntityProps } from '@itwin/core-common';
-import type { EntityReference } from '@itwin/core-common';
+import { EntityReference } from '@itwin/core-common';
 import { ExternalSourceAspect } from '@itwin/core-backend';
 import { ExternalSourceAspectProps } from '@itwin/core-common';
 import { FontFamilyDescriptor } from '@itwin/core-common';
 import { FontProps } from '@itwin/core-common';
+import { GuidString } from '@itwin/core-bentley';
 import { Helmert2DWithZOffset } from '@itwin/core-common';
 import { Id64Arg } from '@itwin/core-bentley';
 import { Id64Array } from '@itwin/core-bentley';
@@ -31,6 +34,7 @@ import { Id64Set } from '@itwin/core-bentley';
 import { Id64String } from '@itwin/core-bentley';
 import { IModelDb } from '@itwin/core-backend';
 import { IModelJsNative } from '@itwin/core-backend';
+import { ITwinError } from '@itwin/core-bentley';
 import { Model } from '@itwin/core-backend';
 import { ModelProps } from '@itwin/core-common';
 import { Placement2d } from '@itwin/core-common';
@@ -46,6 +50,10 @@ import { Transform } from '@itwin/core-geometry';
 export class ChangedInstanceIds {
     constructor(db: IModelDb);
     addChange(change: ChangeInstance): Promise<void>;
+    // @beta
+    addChangeRecord(change: ChangeRecord): Promise<void>;
+    // @internal
+    addChanges(changes: Iterable<ChangeInstance>): Promise<void>;
     // @beta
     addCustomAspectChange(changeType: SqliteChangeOp, ids: Id64Arg, elementIds?: Id64Arg): void;
     // @beta
@@ -87,6 +95,46 @@ export class ChangedInstanceOps {
     updateIds: Set<string>;
 }
 
+// @beta
+export interface ChangeRecord {
+    aspectOwnerElementId?: Id64String;
+    ecClassId: Id64String;
+    id: Id64String;
+    op: SqliteChangeOp;
+}
+
+// @beta
+export interface CollectedChanges {
+    changedInstanceIds: ChangedInstanceIds;
+    deletionBatches: DeletionBatch[];
+}
+
+// @beta
+export interface DeletionBatch {
+    elements: ElementDeletionRecord[];
+    externalSourceAspects: ExternalSourceAspectDeletionRecord[];
+    models: ModelDeletionRecord[];
+    relationships: RelationshipDeletionRecord[];
+}
+
+// @beta
+export interface DeletionRecordBase {
+    ecClassId: Id64String;
+    ecInstanceId: Id64String;
+}
+
+// @beta
+export interface ElementBulkDeleteError extends ITwinError {
+    readonly failedIds: ReadonlySet<Id64String>;
+    readonly sqlDeleteStatus: DbResult;
+    readonly status: BulkDeleteElementsStatus;
+}
+
+// @beta
+export interface ElementDeletionRecord extends DeletionRecordBase {
+    federationGuid?: string;
+}
+
 // @public
 export type ExportChangesOptions = {
     skipPropagateChangesToRootElements?: boolean;
@@ -126,11 +174,26 @@ export type ExportChangesOptions = {
 } | {});
 
 // @beta
+export interface ExportedRelationship {
+    endpointFedGuids?: RelationshipEndpointFederationGuids;
+    isUpdate: boolean | undefined;
+    relationship: Relationship;
+}
+
+// @beta
 export type ExporterInitOptions = ExportChangesOptions;
 
 // @beta
 export interface ExportSchemaResult {
     schemaPath?: string;
+}
+
+// @beta
+export interface ExternalSourceAspectDeletionRecord extends DeletionRecordBase {
+    elementId: Id64String;
+    identifier: string;
+    kind: string;
+    scopeId: Id64String;
 }
 
 // @internal
@@ -163,9 +226,12 @@ export class IModelExporter {
     exportModel(modeledElementId: Id64String): Promise<void>;
     exportModelContents(modelId: Id64String, elementClassFullName?: string, skipRootSubject?: boolean): Promise<void>;
     exportRelationship(relClassFullName: string, relInstanceId: Id64String): Promise<void>;
+    protected exportRelationshipInstances(relationships: ReadonlyArray<ExportedRelationship>): Promise<void>;
     exportRelationships(baseRelClassFullName: string): Promise<void>;
     exportSchemas(): Promise<void>;
     exportSubModels(parentModelId: Id64String): Promise<void>;
+    // @internal
+    getUnchangedAncestorFilterResult(elementId: Id64String): boolean | undefined;
     protected get handler(): IModelExportHandler;
     initialize(options: ExporterInitOptions): Promise<void>;
     progressInterval: number;
@@ -182,21 +248,19 @@ export class IModelExporter {
 
 // @beta
 export abstract class IModelExportHandler {
-    onDeleteElement(_elementId: Id64String): Promise<void>;
+    onDeleteElements(_elementIds: ReadonlySet<Id64String>): Promise<void>;
     onDeleteModel(_modelId: Id64String): Promise<void>;
-    onDeleteRelationship(_relInstanceId: Id64String): Promise<void>;
+    onDeleteRelationships(_relInstanceIds: ReadonlySet<Id64String>): Promise<void>;
     onExportCodeSpec(_codeSpec: CodeSpec, _isUpdate: boolean | undefined): Promise<void>;
     onExportElement(_element: Element_2, _isUpdate: boolean | undefined): Promise<void>;
     onExportElementMultiAspects(_aspects: ElementMultiAspect[]): Promise<void>;
     onExportElementUniqueAspect(_aspect: ElementUniqueAspect, _isUpdate: boolean | undefined): Promise<void>;
     onExportFont(_font: FontProps, _isUpdate: boolean | undefined): Promise<void>;
     onExportModel(_model: Model, _isUpdate: boolean | undefined): Promise<void>;
-    onExportRelationship(_relationship: Relationship, _isUpdate: boolean | undefined): Promise<void>;
+    onExportRelationships(_relationships: ReadonlyArray<ExportedRelationship>): Promise<void>;
     onExportSchema(_schema: Schema): Promise<void | ExportSchemaResult>;
     onProgress(): Promise<void>;
     onSkipElement(_elementId: Id64String): Promise<void>;
-    // @internal
-    preExportElement(_element: Element_2): Promise<void>;
     shouldExportCodeSpec(_codeSpec: CodeSpec): Promise<boolean>;
     shouldExportElement(_element: Element_2): Promise<boolean>;
     shouldExportElementAspect(_aspect: ElementAspect): Promise<boolean>;
@@ -209,8 +273,9 @@ export class IModelImporter {
     constructor(editTxn: EditTxn, options?: IModelImportOptions);
     computeProjectExtents(): void;
     deleteElement(elementId: Id64String): Promise<void>;
+    deleteElements(elementIds: ReadonlySet<Id64String>): Promise<void>;
     deleteModel(modelId: Id64String): Promise<void>;
-    deleteRelationship(relationshipProps: RelationshipPropsForDelete): Promise<void>;
+    deleteRelationships(relationshipProps: ReadonlyArray<RelationshipPropsForDelete>): Promise<void>;
     readonly doNotUpdateElementIds: Set<string>;
     get editTxn(): EditTxn;
     protected readonly _editTxn: EditTxn;
@@ -222,12 +287,12 @@ export class IModelImporter {
     filterFunc?: (a: ElementMultiAspect) => boolean): Promise<Id64String[]>;
     importElementUniqueAspect(aspectProps: ElementAspectProps): Promise<Id64String>;
     importModel(modelProps: ModelProps): Promise<void>;
-    importRelationship(relationshipProps: RelationshipProps): Promise<Id64String>;
+    importRelationships(relationshipProps: ReadonlyArray<RelationshipProps>): Promise<Id64String[]>;
     markElementToUpdateDuringPreserveIds(elementId: Id64String): void;
-    protected onDeleteElement(elementId: Id64String): Promise<void>;
     protected onDeleteElementAspect(targetElementAspect: ElementAspect): Promise<void>;
+    protected onDeleteElements(elementIds: ReadonlySet<Id64String>): Promise<void>;
     protected onDeleteModel(modelId: Id64String): Promise<void>;
-    protected onDeleteRelationship(relationshipProps: RelationshipPropsForDelete): Promise<void>;
+    protected onDeleteRelationships(relationshipProps: ReadonlyArray<RelationshipPropsForDelete>): Promise<void>;
     protected onInsertElement(elementProps: ElementProps): Promise<Id64String>;
     protected onInsertElementAspect(aspectProps: ElementAspectProps): Promise<Id64String>;
     protected onInsertModel(modelProps: ModelProps): Promise<Id64String>;
@@ -240,7 +305,11 @@ export class IModelImporter {
     optimizeGeometry(options: OptimizeGeometryOptions): void;
     readonly options: Required<IModelImportOptions>;
     progressInterval: number;
+    // @internal
+    registerEntityExistenceCache(cache: EntityExistenceCache): void;
     readonly targetDb: IModelDb;
+    // @internal
+    unregisterEntityExistenceCache(cache: EntityExistenceCache): void;
 }
 
 // @beta
@@ -284,6 +353,7 @@ export class IModelTransformer extends IModelExportHandler {
     calculateEcefTransform(): Transform | undefined;
     // (undocumented)
     calculateTransformFromHelmertTransforms(): Transform | undefined;
+    protected collectChanges(ranges: readonly (readonly [number, number])[], changedInstanceIds?: ChangedInstanceIds): Promise<CollectedChanges>;
     combineElements(sourceElementIds: Id64Array, targetElementId: Id64String): void;
     // (undocumented)
     protected completePartiallyCommittedAspects(): Promise<void>;
@@ -304,16 +374,16 @@ export class IModelTransformer extends IModelExportHandler {
     initElementProvenance(sourceElementId: Id64String, targetElementId: Id64String): Promise<ExternalSourceAspectProps>;
     initialize(): Promise<void>;
     protected initScopeProvenance(): Promise<void>;
-    onDeleteElement(sourceElementId: Id64String): Promise<void>;
+    onDeleteElements(sourceElementIds: ReadonlySet<Id64String>): Promise<void>;
     onDeleteModel(sourceModelId: Id64String): Promise<void>;
-    onDeleteRelationship(sourceRelInstanceId: Id64String): Promise<void>;
+    onDeleteRelationships(sourceRelInstanceIds: ReadonlySet<Id64String>): Promise<void>;
     onExportCodeSpec(sourceCodeSpec: CodeSpec): Promise<void>;
     onExportElement(sourceElement: Element_2): Promise<void>;
     onExportElementMultiAspects(sourceAspects: ElementMultiAspect[]): Promise<void>;
     onExportElementUniqueAspect(sourceAspect: ElementUniqueAspect): Promise<void>;
     onExportFont(font: FontProps, _isUpdate: boolean | undefined): Promise<void>;
     onExportModel(sourceModel: Model): Promise<void>;
-    onExportRelationship(sourceRelationship: Relationship): Promise<void>;
+    onExportRelationships(relationships: ReadonlyArray<ExportedRelationship>): Promise<void>;
     onExportSchema(schema: ECSchemaMetaData.Schema): Promise<void | ExportSchemaResult>;
     onTransformElement(sourceElement: Element_2): Promise<ElementProps>;
     protected onTransformElementAspect(sourceElementAspect: ElementAspect): Promise<ElementAspectProps>;
@@ -323,8 +393,6 @@ export class IModelTransformer extends IModelExportHandler {
     protected _partiallyCommittedAspectIds: Id64Set;
     // (undocumented)
     protected _partiallyCommittedElementIds: Id64Set;
-    // @internal
-    preExportElement(sourceElement: Element_2): Promise<void>;
     process(): Promise<void>;
     processChildElements(sourceElementId: Id64String): Promise<void>;
     processCodeSpec(codeSpecName: string): Promise<void>;
@@ -369,6 +437,7 @@ export enum IModelTransformerError {
     DependencyMappingMissing = "dependency-mapping-missing",
     DependencyVersionMismatch = "dependency-version-mismatch",
     EditTxnNotActive = "edit-txn-not-active",
+    ElementBulkDeleteFailed = "element-bulk-delete-failed",
     ElementIdNotPreservable = "element-id-not-preservable",
     ElementIdRequired = "element-id-required",
     ExportChangesRequiresBriefcase = "export-changes-requires-briefcase",
@@ -380,6 +449,7 @@ export enum IModelTransformerError {
     InvalidCode = "invalid-code",
     InvalidEntityReference = "invalid-entity-reference",
     InvalidModelId = "invalid-model-id",
+    InvalidRelationshipData = "invalid-relationship-data",
     InvalidSubCategory = "invalid-subcategory",
     NoChangesets = "no-changesets",
     ParentModelRequired = "parent-model-required",
@@ -408,22 +478,21 @@ export interface IModelTransformOptions {
     branchRelationshipDataBehavior?: "unsafe-migrate" | "reject";
     cloneUsingBinaryGeometry?: boolean;
     danglingReferencesBehavior?: "reject" | "ignore";
+    enableProvenance?: boolean;
     forceExternalSourceAspectProvenance?: boolean;
     includeSourceChannelRootAspects?: boolean;
     includeSourceProvenance?: boolean;
     loadSourceGeometry?: boolean;
     noDetachChangeCache?: boolean;
-    noProvenance?: boolean;
     optimizeGeometry?: OptimizeGeometryOptions;
     preserveElementIdsForFiltering?: boolean;
     skipPropagateChangesToRootElements?: boolean;
     sourceEditTxn?: EditTxn;
     targetScopeElementId?: Id64String;
     tryAlignGeolocation?: boolean;
-    wasSourceIModelCopiedToTarget?: boolean;
 }
 
-// @alpha (undocumented)
+// @alpha
 export function initializeBranchProvenance(args: ProvenanceInitArgs): Promise<ProvenanceInitResult>;
 
 // @beta
@@ -433,6 +502,9 @@ export interface InitOptions {
         index?: number;
     };
 }
+
+// @beta
+export type ModelDeletionRecord = DeletionRecordBase;
 
 // @beta
 export class NewerVersionSchemaImportStrategy implements SchemaProcessingStrategy {
@@ -465,21 +537,31 @@ export interface ProvenanceInitArgs {
     master: IModelDb;
     masterDescription?: string;
     masterUrl?: string;
+    targetScopeElementId?: Id64String;
 }
 
 // @alpha (undocumented)
 export interface ProvenanceInitResult {
-    // (undocumented)
-    masterExternalSourceId: Id64String;
-    // (undocumented)
-    masterRepositoryLinkId: Id64String;
-    // (undocumented)
+    masterExternalSourceId?: Id64String;
+    masterRepositoryLinkId?: Id64String;
     targetScopeElementId: Id64String;
 }
 
 // @beta
 export interface ReadonlySchemaAccessor {
     getSchema(schemaName: string): Promise<Schema | undefined>;
+}
+
+// @beta
+export interface RelationshipDeletionRecord extends DeletionRecordBase {
+    sourceECInstanceId: Id64String;
+    targetECInstanceId: Id64String;
+}
+
+// @beta
+export interface RelationshipEndpointFederationGuids {
+    source?: GuidString;
+    target?: GuidString;
 }
 
 // @beta (undocumented)
