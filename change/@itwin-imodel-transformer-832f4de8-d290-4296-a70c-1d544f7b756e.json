@@ -1,0 +1,7 @@
+{
+  "type": "patch",
+  "comment": "With includeSourceProvenance, keep the element and relationship provenance of other target scopes on shared target elements, and stop adding another copy of source provenance scoped to the current target scope on every run",
+  "packageName": "@itwin/imodel-transformer",
+  "email": "DanRod1999@users.noreply.github.com",
+  "dependentChangeType": "patch"
+}

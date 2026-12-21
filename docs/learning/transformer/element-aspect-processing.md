@@ -100,6 +100,12 @@ The exporter applies owner acceptance first, then class exclusion, then `shouldE
 
 For an accepted changed owner, the transformer reconciles the owner's replaceable target aspects with its current source aspects through the active `EditTxn`, as described above. Cleanup does not remove excluded classes or transformer provenance aspects.
 
+Transformer provenance aspects are the `ExternalSourceAspect`s that the transformer writes for the current target scope element. Without `includeSourceProvenance`, cleanup leaves every `ExternalSourceAspect` alone. With `includeSourceProvenance`, the target also receives copies of the source's `ExternalSourceAspect`s, and cleanup keeps only the transformer's own:
+
+- In a forward synchronization, the transformer's own aspects are the scope `ExternalSourceAspect` of the current source on the target scope element, and the element and relationship `ExternalSourceAspect`s scoped to the target scope element that identify the source element or source relationship of their owner. Copies of source provenance that are scoped to the target scope element are treated like other source aspects, so they follow the source and are not added again on every run.
+- In a reverse synchronization, every `ExternalSourceAspect` scoped to the target scope element is kept.
+- A target element can also be shared by several transformations into the same target, each with its own target scope. The transformer also keeps the element and relationship `ExternalSourceAspect`s of those other target scopes. A scope element counts as another target scope when it owns a scope `ExternalSourceAspect` and is not a copy of a source element. Provenance cloned from the source refers to such a copy, so it still follows the source.
+
 Custom inserted and updated aspect changes infer the owner while the source aspect exists. Deleted or missing source aspects cannot provide their owner, so `addCustomAspectChange` requires the source owner ID and throws when it is omitted:
 
 ```ts

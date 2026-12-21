@@ -2217,6 +2217,393 @@ describe("IModelTransformer", () => {
     }
   });
 
+  describe("provenance of other target scopes with includeSourceProvenance", () => {
+    const createDbs = (name: string) => ({
+      sourceDb: SnapshotDb.createEmpty(
+        IModelTransformerTestUtils.prepareOutputFile(
+          "IModelTransformer",
+          `${name}-Source.bim`
+        ),
+        { rootSubject: { name: `${name}Source` } }
+      ),
+      targetDb: SnapshotDb.createEmpty(
+        IModelTransformerTestUtils.prepareOutputFile(
+          "IModelTransformer",
+          `${name}-Target.bim`
+        ),
+        { rootSubject: { name: `${name}Target` } }
+      ),
+    });
+
+    const transform = async (
+      sourceDb: IModelDb,
+      targetDb: IModelDb,
+      targetScopeElementId: Id64String
+    ) => {
+      const editTxn = createStartedEditTxn(targetDb);
+      const transformer = new IModelTransformer(
+        { source: sourceDb, target: editTxn },
+        { includeSourceProvenance: true, targetScopeElementId }
+      );
+      try {
+        await transformer.process();
+        editTxn.end("save");
+      } finally {
+        if (editTxn.isActive) editTxn.end("abandon");
+        transformer.dispose();
+      }
+    };
+
+    const subjectId = (db: IModelDb, name: string): Id64String => {
+      const id = db.elements.queryElementIdByCode(
+        Subject.createCode(db, IModel.rootSubjectId, name)
+      );
+      expect(id).toBeDefined();
+      return id!;
+    };
+
+    const externalSourceAspects = (db: IModelDb, ownerId: Id64String) =>
+      db.elements.getAspects(
+        ownerId,
+        ExternalSourceAspect.classFullName
+      ) as ExternalSourceAspect[];
+
+    const insertSubjectWithoutFederationGuid = (
+      txn: EditTxn,
+      db: IModelDb,
+      name: string
+    ) => {
+      const id = Subject.insert(txn, IModel.rootSubjectId, name);
+      txn.updateElement({
+        ...db.elements.getElementProps(id),
+        federationGuid: Guid.empty,
+      });
+      return id;
+    };
+
+    const insertScopeAspect = (txn: EditTxn, scopeElementId: Id64String) =>
+      txn.insertAspect({
+        classFullName: ExternalSourceAspect.classFullName,
+        element: new ElementOwnsExternalSourceAspects(scopeElementId),
+        scope: { id: IModel.rootSubjectId },
+        identifier: Guid.createValue(),
+        kind: ExternalSourceAspect.Kind.Scope,
+      } as ExternalSourceAspectProps);
+
+    const insertElementAspect = (
+      txn: EditTxn,
+      ownerId: Id64String,
+      scopeId: Id64String,
+      identifier: string
+    ) =>
+      txn.insertAspect({
+        classFullName: ExternalSourceAspect.classFullName,
+        element: new ElementOwnsExternalSourceAspects(ownerId),
+        scope: { id: scopeId },
+        identifier,
+        kind: ExternalSourceAspect.Kind.Element,
+      } as ExternalSourceAspectProps);
+
+    const deleteSourceAspects = (
+      sourceDb: IModelDb,
+      ownerId: Id64String,
+      identifier: string
+    ) =>
+      withEditTxn(sourceDb, "delete cloned provenance", (txn) => {
+        for (const aspect of externalSourceAspects(sourceDb, ownerId))
+          if (aspect.identifier === identifier) txn.deleteAspect(aspect.id);
+      });
+
+    it("keeps Element and Relationship provenance of other target scopes on a shared target element", async () => {
+      const { sourceDb, targetDb } = createDbs("OtherScopeProvenance");
+      try {
+        // Without a FederationGuid, the owner and its relationship are tracked by
+        // ExternalSourceAspects scoped to each target scope that imports them, and
+        // the owner is matched by Code, so both scopes share one target element.
+        withEditTxn(sourceDb, "insert owner and member", (txn) => {
+          const ownerId = insertSubjectWithoutFederationGuid(
+            txn,
+            sourceDb,
+            "Owner"
+          );
+          const memberId = Subject.insert(txn, IModel.rootSubjectId, "Member");
+          txn.insertRelationship({
+            classFullName: "BisCore:ElementGroupsMembers",
+            sourceId: ownerId,
+            targetId: memberId,
+            memberPriority: 0,
+          } as RelationshipProps);
+        });
+        const [scope1, scope2] = withEditTxn(
+          targetDb,
+          "insert target scopes",
+          (txn) => [
+            Subject.insert(txn, IModel.rootSubjectId, "Scope1"),
+            Subject.insert(txn, IModel.rootSubjectId, "Scope2"),
+          ]
+        );
+        const expectProvenanceOfBothScopes = () => {
+          const aspects = externalSourceAspects(
+            targetDb,
+            subjectId(targetDb, "Owner")
+          );
+          for (const kind of [
+            ExternalSourceAspect.Kind.Element,
+            ExternalSourceAspect.Kind.Relationship,
+          ]) {
+            expect(
+              aspects
+                .filter((a) => a.kind === kind)
+                .map((a) => a.scope?.id)
+                .sort()
+            ).toEqual([scope1, scope2].sort());
+          }
+        };
+
+        await transform(sourceDb, targetDb, scope1);
+        await transform(sourceDb, targetDb, scope2);
+        expectProvenanceOfBothScopes();
+
+        await transform(sourceDb, targetDb, scope1);
+        expectProvenanceOfBothScopes();
+      } finally {
+        sourceDb.close();
+        targetDb.close();
+      }
+    });
+
+    it.each(["with", "without"])(
+      "lets provenance cloned from a source scope %s a FederationGuid follow the source",
+      async (federationGuid) => {
+        const { sourceDb, targetDb } = createDbs(
+          `ClonedScopeProvenance-${federationGuid}`
+        );
+        try {
+          // The source was itself the target of a transformation scoped to Upstream,
+          // so its owner carries Element provenance of that scope.
+          const ownerId = withEditTxn(
+            sourceDb,
+            "insert upstream provenance",
+            (txn) => {
+              const upstreamId =
+                federationGuid === "with"
+                  ? Subject.insert(txn, IModel.rootSubjectId, "Upstream")
+                  : insertSubjectWithoutFederationGuid(
+                      txn,
+                      sourceDb,
+                      "Upstream"
+                    );
+              insertScopeAspect(txn, upstreamId);
+              const id = Subject.insert(txn, IModel.rootSubjectId, "Owner");
+              insertElementAspect(txn, id, upstreamId, "0x123");
+              return id;
+            }
+          );
+          const scopeId = withEditTxn(targetDb, "insert target scope", (txn) =>
+            Subject.insert(txn, IModel.rootSubjectId, "Scope")
+          );
+          const clonedProvenance = () =>
+            externalSourceAspects(
+              targetDb,
+              subjectId(targetDb, "Owner")
+            ).filter((a) => a.identifier === "0x123");
+
+          await transform(sourceDb, targetDb, scopeId);
+          expect(clonedProvenance().map((a) => a.scope?.id)).toEqual([
+            subjectId(targetDb, "Upstream"),
+          ]);
+
+          // The target copy of Upstream now owns a Scope ExternalSourceAspect,
+          // but its provenance still follows the source.
+          await transform(sourceDb, targetDb, scopeId);
+          expect(clonedProvenance()).toHaveLength(1);
+
+          deleteSourceAspects(sourceDb, ownerId, "0x123");
+          await transform(sourceDb, targetDb, scopeId);
+          expect(clonedProvenance()).toHaveLength(0);
+        } finally {
+          sourceDb.close();
+          targetDb.close();
+        }
+      }
+    );
+
+    it("lets provenance cloned from the source root follow the source when the target root is a scope", async () => {
+      const { sourceDb, targetDb } = createDbs("ClonedRootScopeProvenance");
+      try {
+        const ownerId = withEditTxn(
+          sourceDb,
+          "insert root provenance",
+          (txn) => {
+            const id = Subject.insert(txn, IModel.rootSubjectId, "Owner");
+            insertElementAspect(txn, id, IModel.rootSubjectId, "0x456");
+            return id;
+          }
+        );
+        // Another transformation used the target root as its scope.
+        const scopeId = withEditTxn(targetDb, "insert target scopes", (txn) => {
+          insertScopeAspect(txn, IModel.rootSubjectId);
+          return Subject.insert(txn, IModel.rootSubjectId, "Scope");
+        });
+        const clonedProvenance = () =>
+          externalSourceAspects(targetDb, subjectId(targetDb, "Owner")).filter(
+            (a) => a.identifier === "0x456"
+          );
+
+        await transform(sourceDb, targetDb, scopeId);
+        expect(clonedProvenance().map((a) => a.scope?.id)).toEqual([
+          IModel.rootSubjectId,
+        ]);
+
+        deleteSourceAspects(sourceDb, ownerId, "0x456");
+        await transform(sourceDb, targetDb, scopeId);
+        expect(clonedProvenance()).toHaveLength(0);
+      } finally {
+        sourceDb.close();
+        targetDb.close();
+      }
+    });
+
+    it("keeps one copy of provenance cloned into the current target scope and lets it follow the source", async () => {
+      const { sourceDb, targetDb } = createDbs("ClonedCurrentScopeProvenance");
+      try {
+        // Source provenance scoped to the source root is cloned with the target root as its scope,
+        // which is also the scope of this transformation.
+        const ownerId = withEditTxn(
+          sourceDb,
+          "insert root provenance",
+          (txn) => {
+            const id = Subject.insert(txn, IModel.rootSubjectId, "Owner");
+            insertElementAspect(txn, id, IModel.rootSubjectId, "0x789");
+            return id;
+          }
+        );
+        const clonedProvenance = () =>
+          externalSourceAspects(targetDb, subjectId(targetDb, "Owner")).filter(
+            (a) => a.identifier === "0x789"
+          );
+
+        await transform(sourceDb, targetDb, IModel.rootSubjectId);
+        expect(clonedProvenance().map((a) => a.scope?.id)).toEqual([
+          IModel.rootSubjectId,
+        ]);
+        const clonedAspectId = clonedProvenance()[0].id;
+
+        await transform(sourceDb, targetDb, IModel.rootSubjectId);
+        await transform(sourceDb, targetDb, IModel.rootSubjectId);
+        expect(clonedProvenance().map((a) => a.id)).toEqual([clonedAspectId]);
+
+        // Copies left by earlier versions are removed.
+        withEditTxn(targetDb, "insert duplicate", (txn) =>
+          insertElementAspect(
+            txn,
+            subjectId(targetDb, "Owner"),
+            IModel.rootSubjectId,
+            "0x789"
+          )
+        );
+        await transform(sourceDb, targetDb, IModel.rootSubjectId);
+        expect(clonedProvenance()).toHaveLength(1);
+
+        deleteSourceAspects(sourceDb, ownerId, "0x789");
+        await transform(sourceDb, targetDb, IModel.rootSubjectId);
+        expect(clonedProvenance()).toHaveLength(0);
+      } finally {
+        sourceDb.close();
+        targetDb.close();
+      }
+    });
+
+    it("lets a Scope ExternalSourceAspect cloned onto the current target scope follow the source", async () => {
+      const { sourceDb, targetDb } = createDbs("ClonedScopeAspectOnScope");
+      try {
+        // Shared was itself the target scope of an earlier transformation of the source.
+        const sourceSharedId = withEditTxn(
+          sourceDb,
+          "insert scope provenance",
+          (txn) => {
+            const id = insertSubjectWithoutFederationGuid(
+              txn,
+              sourceDb,
+              "Shared"
+            );
+            insertScopeAspect(txn, id);
+            return id;
+          }
+        );
+        // The target scope of this transformation is matched to the source Shared by Code.
+        const sharedId = withEditTxn(targetDb, "insert scope", (txn) =>
+          insertSubjectWithoutFederationGuid(txn, targetDb, "Shared")
+        );
+        const scopeAspects = () =>
+          externalSourceAspects(targetDb, sharedId)
+            .filter((a) => a.kind === ExternalSourceAspect.Kind.Scope)
+            .map((a) => ({ id: a.id, identifier: a.identifier }))
+            .sort((a, b) => a.id.localeCompare(b.id));
+
+        await transform(sourceDb, targetDb, sharedId);
+        const afterFirstRun = scopeAspects();
+        expect(afterFirstRun.map((a) => a.identifier)).toContain(
+          sourceDb.iModelId
+        );
+        expect(afterFirstRun).toHaveLength(2);
+
+        await transform(sourceDb, targetDb, sharedId);
+        await transform(sourceDb, targetDb, sharedId);
+        expect(scopeAspects()).toEqual(afterFirstRun);
+
+        withEditTxn(sourceDb, "delete scope provenance", (txn) => {
+          for (const aspect of externalSourceAspects(sourceDb, sourceSharedId))
+            txn.deleteAspect(aspect.id);
+        });
+        await transform(sourceDb, targetDb, sharedId);
+        expect(scopeAspects()).toEqual(
+          afterFirstRun.filter((a) => a.identifier === sourceDb.iModelId)
+        );
+      } finally {
+        sourceDb.close();
+        targetDb.close();
+      }
+    });
+
+    it("keeps its own Element and Relationship provenance when the target root is the scope", async () => {
+      const { sourceDb, targetDb } = createDbs("OwnRootScopeProvenance");
+      try {
+        withEditTxn(sourceDb, "insert owner and member", (txn) => {
+          const ownerId = insertSubjectWithoutFederationGuid(
+            txn,
+            sourceDb,
+            "Owner"
+          );
+          const memberId = Subject.insert(txn, IModel.rootSubjectId, "Member");
+          txn.insertRelationship({
+            classFullName: "BisCore:ElementGroupsMembers",
+            sourceId: ownerId,
+            targetId: memberId,
+            memberPriority: 0,
+          } as RelationshipProps);
+        });
+        const ownProvenance = () =>
+          externalSourceAspects(targetDb, subjectId(targetDb, "Owner"))
+            .map((a) => ({ id: a.id, kind: a.kind, scope: a.scope?.id }))
+            .sort((a, b) => a.kind.localeCompare(b.kind));
+
+        await transform(sourceDb, targetDb, IModel.rootSubjectId);
+        const afterFirstRun = ownProvenance();
+        expect(afterFirstRun.map((a) => [a.kind, a.scope])).toEqual([
+          [ExternalSourceAspect.Kind.Element, IModel.rootSubjectId],
+          [ExternalSourceAspect.Kind.Relationship, IModel.rootSubjectId],
+        ]);
+
+        await transform(sourceDb, targetDb, IModel.rootSubjectId);
+        expect(ownProvenance()).toEqual(afterFirstRun);
+      } finally {
+        sourceDb.close();
+        targetDb.close();
+      }
+    });
+  });
+
   it("Should not visit elements or relationships", async () => {
     // class that asserts if it encounters an element or relationship
     class TestExporter extends IModelExportHandler {
