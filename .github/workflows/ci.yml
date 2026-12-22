@@ -2,12 +2,12 @@ name: CI
 
 on:
   pull_request:
-    branches: [ "main", "itwinjs-v5" ]
+    branches: [ "main", "itwinjs-v5", "release/**" ]
   workflow_dispatch:
 
 jobs:
   check-change-files:
-    if: github.base_ref == 'main'
+    if: github.base_ref == 'main' || startsWith(github.base_ref, 'release/')
     runs-on: ubuntu-latest
     name: Check change files 
 
@@ -30,7 +30,7 @@ jobs:
       run: pnpm install -w
 
     - name: Run check
-      run: pnpm check
+      run: pnpm check --branch origin/${{ github.base_ref }}
 
   build-supported-version-matrix:
     name: Build supported version matrix
